@@ -101,6 +101,32 @@ class AccountServiceImplTest {
   }
 
   @Test
+  @DisplayName("创建账户失败 - 初始余额存在不足一分的精度")
+  void create_rejectsFractionalCentInitialBalance() {
+    AccountRequest request = new AccountRequest();
+    request.setName("非法金额账户");
+    request.setType(1);
+    request.setInitialBalance(new BigDecimal("10.005"));
+    request.setCurrency("CNY");
+
+    assertThrows(BusinessException.class, () -> accountService.create(1L, request));
+    verify(accountMapper, never()).insert(any(Account.class));
+  }
+
+  @Test
+  @DisplayName("创建账户失败 - 初始余额超过 DECIMAL(12,2) 范围")
+  void create_rejectsInitialBalanceOverflow() {
+    AccountRequest request = new AccountRequest();
+    request.setName("超限账户");
+    request.setType(1);
+    request.setInitialBalance(new BigDecimal("10000000000.00"));
+    request.setCurrency("CNY");
+
+    assertThrows(BusinessException.class, () -> accountService.create(1L, request));
+    verify(accountMapper, never()).insert(any(Account.class));
+  }
+
+  @Test
   @DisplayName("删除账户失败 - 有交易记录")
   void delete_hasTransactions() {
     when(accountMapper.selectById(1L)).thenReturn(testAccount);

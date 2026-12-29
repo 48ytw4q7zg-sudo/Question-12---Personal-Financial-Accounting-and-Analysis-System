@@ -7,7 +7,10 @@ import jakarta.servlet.http.HttpServletResponse;            // HTTP 响应对象
 import com.example.finance.common.BusinessException;         // 业务异常类
 import com.example.finance.common.ErrorCode;                 // 错误码枚举
 import com.example.finance.common.enums.UserRole;            // 用户角色枚举
-import java.util.Objects;                                   // Objects 工具类（安全比较 Integer）
+import java.util.Objects;
+import com.example.finance.entity.User;
+import com.example.finance.mapper.UserMapper;
+import lombok.RequiredArgsConstructor;                                   // Objects 工具类（安全比较 Integer）
 
 /**
  * 管理员权限拦截器 — 拦截 /api/admin/** 请求，校验 JWT 解析出的 role 是否为管理员（role=1）
@@ -22,7 +25,10 @@ import java.util.Objects;                                   // Objects 工具类
  * <p>调用方：Spring Boot 自动装配 → WebMvcConfig.addInterceptors() 注册。</p>
  */
 @Component  // 注册为 Spring Bean，由 WebMvcConfig 注入
+@RequiredArgsConstructor
 public class AdminInterceptor implements HandlerInterceptor {  // 实现 Spring MVC 拦截器接口
+
+  private final UserMapper userMapper;
 
   /**
    * 请求预处理 — 校验当前用户是否为管理员（role=1）
@@ -43,11 +49,13 @@ public class AdminInterceptor implements HandlerInterceptor {  // 实现 Spring 
       return true;  // OPTIONS预检请求直接放行
     }
 
-    // 从 request 属性读取 LoginInterceptor 存入的 role（Integer 类型）
-    Integer role = (Integer) request.getAttribute("role");  // 读取拦截器存入的role属性
+    // JWT 负责认证身份；授权决策以数据库当前角色为准，避免管理员降权后旧 JWT 继续持有管理权限。
+    Object userIdAttribute = request.getAttribute("userId");
+    Long userId = userIdAttribute instanceof Long ? (Long) userIdAttribute : null;
+    User currentUser = userId == null ? null : userMapper.selectById(userId);
+    Integer currentRole = currentUser == null ? null : currentUser.getRole();
 
-    // 校验：role 不为 null 且等于 UserRole.ADMIN(1)，Integer 用 Objects.equals 比较值（避免引用比较 bug 和 null NPE）
-    if (role == null || !Objects.equals(role, UserRole.ADMIN.getValue())) {  // 非管理员
+    if (!Objects.equals(currentRole, UserRole.ADMIN.getValue())) {  // 用户不存在、角色已变更或非管理员
       throw new BusinessException(  // 抛出业务异常（由 GlobalExceptionHandler 统一处理为 Result.error）
           ErrorCode.ADMIN_ACCESS_DENIED.getCode(),  // 错误码 6004
           ErrorCode.ADMIN_ACCESS_DENIED.getMsg()   // 错误消息 "无管理员权限"

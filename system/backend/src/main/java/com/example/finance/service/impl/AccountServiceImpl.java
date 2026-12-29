@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -61,7 +62,22 @@ public class AccountServiceImpl implements AccountService {
    * @return 非空币种字符串（null或空字符串则返回 DEFAULT_CURRENCY）
    */
   private String resolveCurrency(String currency) {  // 解析币种（空值+空字符串+全空白保护）
-    return (currency != null && !currency.trim().isEmpty()) ? currency : DEFAULT_CURRENCY;  // 非空且非空字符串且非全空白则返回原值，否则返回默认CNY
+    return (currency != null && !currency.trim().isEmpty()) ? currency : DEFAULT_CURRENCY;  // 非空且非空字符串且全空白则返回默认CNY
+  }
+
+  /** Validate initial balances without rounding before writing DECIMAL(12,2). */
+  private BigDecimal normalizeInitialBalance(BigDecimal amount) {
+    if (amount == null) return BigDecimal.ZERO;
+    final BigDecimal normalized;
+    try {
+      normalized = amount.setScale(2, RoundingMode.UNNECESSARY);
+    } catch (ArithmeticException ex) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "初始余额最多保留两位小数，禁止自动四舍五入");
+    }
+    if (normalized.signum() < 0 || normalized.precision() > 12) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "初始余额必须非负且处于 DECIMAL(12,2) 范围内");
+    }
+    return normalized;
   }
 
   /** → AccountMapper：账户 CRUD 数据访问 */
@@ -116,7 +132,7 @@ public class AccountServiceImpl implements AccountService {
     account.setUserId(userId);  // 设置归属用户
     account.setName(request.getName());  // 设置账户名称
     account.setType(request.getType());  // 设置账户类型
-    account.setInitialBalance(request.getInitialBalance() != null ? request.getInitialBalance() : BigDecimal.ZERO);  // 设置初始余额（null 安全：空值兜底为 0，防止后续 getBalance() 第 248 行 NPE）
+    account.setInitialBalance(normalizeInitialBalance(request.getInitialBalance()));  // 无损校验后设置初始余额
     account.setCurrency(resolveCurrency(request.getCurrency()));  // 设置币种(空值兜底为CNY，调用 resolveCurrency 私有方法)
     account.setStatus(Status.ACTIVE.getValue());  // 设置状态为活跃
     account.setCreateTime(LocalDateTime.now());  // 设置创建时间
@@ -142,8 +158,10 @@ public class AccountServiceImpl implements AccountService {
 
     account.setName(request.getName());  // 更新账户名称
     account.setType(request.getType());  // 更新账户类型
-    // null安全防护：与 create() 保持一致，null时保留原值（避免将DB中的初始余额覆盖为NULL）
-    account.setInitialBalance(request.getInitialBalance() != null ? request.getInitialBalance() : account.getInitialBalance());  // 更新初始余额（null→保留原值）
+    // null 表示未修改初始余额；传入值必须能无损存储为 DECIMAL(12,2)。
+    if (request.getInitialBalance() != null) {
+      account.setInitialBalance(normalizeInitialBalance(request.getInitialBalance()));
+    }
     account.setCurrency(request.getCurrency() != null ? request.getCurrency() : resolveCurrency(account.getCurrency()));  // 更新币种(空则保留原值，并确保原值也非null)
     account.setUpdateTime(LocalDateTime.now());  // 更新修改时间
 
