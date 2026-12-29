@@ -258,20 +258,15 @@ public class TransactionServiceImpl implements TransactionService {
     // 校验分类存在并复用对象（调用 entity/EntityValidator.java 的 validateCategory 方法）
     Category category = entityValidator.validateCategory(request.getCategoryId());
 
-    // 业务校验：金额不能为空且必须大于零（TransactionType枚举定义在 common/enums/TransactionType.java）
-    if (request.getAmount() == null) {  // 金额为null
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额不能为空");  // 拒绝null金额
-    }
-    if (request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额必须大于0");  // 拒绝零或负金额
-    }
+    // 业务校验：金额必须为正数，且能无损存入 DECIMAL(12,2)。
+    BigDecimal amount = requireMoneyAmount(request.getAmount(), "金额");
 
     Transaction transaction = new Transaction();  // 创建交易记录实体
     transaction.setUserId(userId);  // 设置用户ID
     transaction.setAccountId(request.getAccountId());  // 设置账户ID(来源于entity/dto/TransactionRequest.java)
     transaction.setCategoryId(request.getCategoryId());  // 设置分类ID(来源于entity/dto/TransactionRequest.java)
     transaction.setType(request.getType());  // 设置交易类型(1=收入/2=支出，来源于common/enums/TransactionType.java)
-    transaction.setAmount(request.getAmount());  // 设置金额(已通过null和正数校验)
+    transaction.setAmount(amount);  // 设置已验证并规范到分的金额
     transaction.setNote(request.getNote());  // 设置备注
     transaction.setTime(request.getTime());  // 设置交易时间
     transaction.setCreateTime(LocalDateTime.now());  // 设置创建时间
@@ -325,16 +320,14 @@ public class TransactionServiceImpl implements TransactionService {
     // P2-2 修复(Q-CR Loop1):普通交易更新时显式校验金额合法性(纵深防御)
     // 虽然 DTO 已 @Valid + @DecimalMin("0.01") 校验,但 Service 作为最后一道防线,
     // 防止有人绕过 Controller 直接调用 Service 接口(如内部服务、JUnit 单测),保护 DB 不受非法值污染
-    if (request.getAmount() == null || request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 普通交易金额必须>0
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额必须大于0");  // 抛出参数非法异常
-    }
+    BigDecimal amount = requireMoneyAmount(request.getAmount(), "金额");
     if (request.getType() == null) {  // 类型不能为空
       throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型不能为空");  // 抛出参数非法异常
     }
     transaction.setAccountId(request.getAccountId());  // 更新账户ID
     transaction.setCategoryId(request.getCategoryId());  // 更新分类ID
     transaction.setType(request.getType());  // 更新交易类型
-    transaction.setAmount(request.getAmount());  // 更新金额
+    transaction.setAmount(amount);  // 更新已验证并规范到分的金额
     transaction.setNote(request.getNote());  // 更新备注
     transaction.setTime(request.getTime());  // 更新交易时间
     transaction.setUpdateTime(LocalDateTime.now());  // 更新修改时间
@@ -406,12 +399,7 @@ public class TransactionServiceImpl implements TransactionService {
     //  做什么：金额非空+必须>0 + 禁止自己转自己
     //  为什么放加锁之前：快速失败不占用数据库连接池——校验不过直接抛异常，不需要获取行锁
     //  "先校验再锁"的思想：锁是最昂贵的数据库资源，任何可以在锁之前排除的错误都不应该占用锁
-    if (request.getAmount() == null) {  // 金额为null
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账金额不能为空");  // 拒绝null金额
-    }
-    if (request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账金额必须大于0");  // 拒绝零或负金额
-    }
+    BigDecimal transferAmount = requireMoneyAmount(request.getAmount(), "转账金额");
     // 校验不能转给自己(在加锁前完成,失败时不浪费锁资源)
     if (request.getFromAccountId().equals(request.getToAccountId())) {  // ★ 做什么：用equals比较两个Long对象的值 / 为什么放加锁前：自己转自己没有意义，及早发现及早拒绝
       throw new BusinessException(ErrorCode.SAME_TRANSFER_ACCOUNT.getCode(), ErrorCode.SAME_TRANSFER_ACCOUNT.getMsg());  // ErrorCode 3008="转出账户和转入账户不能相同"
@@ -465,7 +453,7 @@ public class TransactionServiceImpl implements TransactionService {
     BigDecimal safeIncome = totalIncome != null ? totalIncome : BigDecimal.ZERO;  // ★ null→BigDecimal.ZERO，防止NPE
     BigDecimal safeExpense = totalExpense != null ? totalExpense : BigDecimal.ZERO;
     BigDecimal currentBalance = fromAccount.getInitialBalance().add(safeIncome).subtract(safeExpense);  // ★ BigDecimal三步计算：初始+收入-支出=当前余额
-    if (currentBalance.compareTo(request.getAmount()) < 0) {  // ★ compareTo<0 表示余额小于转账金额→不够扣
+    if (currentBalance.compareTo(transferAmount) < 0) {  // ★ compareTo<0 表示余额小于转账金额→不够扣
       throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE.getCode(), ErrorCode.INSUFFICIENT_BALANCE.getMsg());  // ErrorCode 3009="余额不足"
     }
 
@@ -503,7 +491,7 @@ public class TransactionServiceImpl implements TransactionService {
     outTransaction.setAccountId(request.getFromAccountId());
     outTransaction.setCategoryId(transferCategoryId);  // 转账统一归类为"其他"支出分类
     outTransaction.setType(TransactionType.EXPENSE.getValue());  // type=2=支出
-    outTransaction.setAmount(request.getAmount());
+    outTransaction.setAmount(transferAmount);
     outTransaction.setNote(outNote);
     outTransaction.setTime(now);
     outTransaction.setTransferId(transferId);  // ★ 关键：两条记录共用同一个transferId，前端据此显示"转出/转入"标签
@@ -517,7 +505,7 @@ public class TransactionServiceImpl implements TransactionService {
     inTransaction.setAccountId(request.getToAccountId());
     inTransaction.setCategoryId(transferCategoryId);  // 转入也归类为"其他"（收入类）
     inTransaction.setType(TransactionType.INCOME.getValue());  // type=1=收入——与转出的type=2相反，体现了"一出一入"
-    inTransaction.setAmount(request.getAmount());  // 转入金额与转出完全相等——转账不创造也不消灭金钱，只是转移
+    inTransaction.setAmount(transferAmount);  // 转入金额与转出完全相等——转账不创造也不消灭金钱，只是转移
     inTransaction.setNote(inNote);
     inTransaction.setTime(now);
     inTransaction.setTransferId(transferId);  // ★ 同一个transferId关联两条记录
@@ -597,7 +585,15 @@ public class TransactionServiceImpl implements TransactionService {
           transaction.setAccountId(accountId);  // 设置账户ID
           long categoryId = Long.parseLong(line[CSV_COL_CATEGORY_ID].trim());
           int type = Integer.parseInt(line[CSV_COL_TYPE].trim());
-          BigDecimal amount = new BigDecimal(line[CSV_COL_AMOUNT].trim()).setScale(2, RoundingMode.HALF_UP);
+          BigDecimal amount = new BigDecimal(line[CSV_COL_AMOUNT].trim());
+          if (!hasValidMoneyPrecision(amount)) {
+            ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();
+            failRow.setRow(rowNumber);
+            failRow.setReason("金额必须为正数，且最多支持10位整数和2位小数: " + amount);
+            result.getFailRows().add(failRow);
+            continue;
+          }
+          amount = amount.setScale(2, RoundingMode.UNNECESSARY);
 
           // 语义校验：分类必须存在（从预加载缓存查询，避免逐行DB查询）
           Category category = categoryCache.get(categoryId);  // 从缓存查找分类
@@ -675,6 +671,32 @@ public class TransactionServiceImpl implements TransactionService {
 
     result.setFailCount(result.getFailRows().size());  // 统计失败总数
     return result;  // 返回导入结果
+  }
+
+  /**
+   * Validate monetary values against the database DECIMAL(12,2) contract.
+   * Extra non-zero fractional digits are rejected instead of silently rounded.
+   */
+  private static boolean hasValidMoneyPrecision(BigDecimal amount) {
+    if (amount == null) {
+      return false;
+    }
+    BigDecimal normalized = amount.stripTrailingZeros();
+    int integerDigits = Math.max(0, normalized.precision() - normalized.scale());
+    return normalized.scale() <= 2 && integerDigits <= 10;
+  }
+
+  private static BigDecimal requireMoneyAmount(BigDecimal amount, String label) {
+    if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), label + "必须大于0");
+    }
+    if (!hasValidMoneyPrecision(amount)) {
+      throw new BusinessException(
+          ErrorCode.PARAM_INVALID.getCode(),
+          label + "最多支持10位整数和2位小数，不能静默四舍五入"
+      );
+    }
+    return amount.setScale(2, RoundingMode.UNNECESSARY);
   }
 
   /**
