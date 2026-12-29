@@ -1,0 +1,8 @@
+# Default reviewer
+* @48ytw4q7zg-sudo
+
+# Financial ledger, database and security boundaries
+/system/backend/ @48ytw4q7zg-sudo
+/system/frontend/ @48ytw4q7zg-sudo
+/system/sql/ @48ytw4q7zg-sudo
+/docs/ @48ytw4q7zg-sudo
