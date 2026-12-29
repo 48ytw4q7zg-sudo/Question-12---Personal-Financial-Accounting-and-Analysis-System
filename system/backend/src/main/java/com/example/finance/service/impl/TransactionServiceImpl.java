@@ -440,6 +440,19 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.ACCOUNT_NOT_FOUND_OR_DISABLED.getCode(), ErrorCode.ACCOUNT_NOT_FOUND_OR_DISABLED.getMsg());  // 抛出业务异常
     }
 
+    // The current transfer schema stores one nominal amount on both legs and has no
+    // transaction-time FX snapshot. Reject cross-currency transfers rather than
+    // silently recording e.g. 100 CNY as 100 USD. A future FX flow must persist the
+    // quoted rate and each leg's native-currency amount before this guard is relaxed.
+    String fromCurrency = normalizeCurrency(fromAccount.getCurrency());
+    String toCurrency = normalizeCurrency(toAccount.getCurrency());
+    if (fromCurrency == null || toCurrency == null) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "账户币种未设置，暂不能转账");
+    }
+    if (!fromCurrency.equals(toCurrency)) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "暂不支持跨币种直接转账，请先使用同币种账户");
+    }
+
     // ★★【答辩·第3步：余额校验——BigDecimal 精度计算】★★
     //  做什么：计算当前余额 = 账户初始余额 + 所有收入总和 - 所有支出总和
     //  BigDecimal.add()/subtract() 返回新对象（BigDecimal是不可变类），链式调用：initial.add(income).subtract(expense)
@@ -676,6 +689,13 @@ public class TransactionServiceImpl implements TransactionService {
   /**
    * 根据ID查询交易记录（校验归属）
    */
+  private static String normalizeCurrency(String currency) {
+    if (currency == null || currency.isBlank()) {
+      return null;
+    }
+    return currency.trim().toUpperCase(java.util.Locale.ROOT);
+  }
+
   private Transaction getTransactionById(Long userId, Long transactionId) {  // 查询交易记录并校验归属
     Transaction transaction = transactionMapper.selectById(transactionId);  // 根据ID查询交易记录
     // 校验：交易存在 + 归属当前用户（Integer用Objects.equals比较值，避免引用比较bug和null userId NPE）

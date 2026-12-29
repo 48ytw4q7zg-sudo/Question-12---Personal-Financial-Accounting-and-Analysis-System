@@ -68,6 +68,7 @@ class TransactionServiceImplTest {
     testAccount.setId(1L);
     testAccount.setUserId(1L);
     testAccount.setName("现金");
+    testAccount.setCurrency("CNY");
     testAccount.setInitialBalance(new BigDecimal("5000.00"));
     testAccount.setStatus(1);
 
@@ -172,6 +173,32 @@ class TransactionServiceImplTest {
   }
 
   @Test
+  @DisplayName("转账失败 - 不允许未结算汇率的跨币种转账")
+  void transfer_rejectsDifferentCurrencies() {
+    Account fromAccount = testAccount;
+    Account toAccount = new Account();
+    toAccount.setId(2L);
+    toAccount.setUserId(1L);
+    toAccount.setName("美元账户");
+    toAccount.setCurrency("USD");
+    toAccount.setInitialBalance(new BigDecimal("1000.00"));
+    toAccount.setStatus(1);
+
+    when(accountMapper.selectByIdForUpdate(1L)).thenReturn(fromAccount);
+    when(accountMapper.selectByIdForUpdate(2L)).thenReturn(toAccount);
+
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("100.00"));
+
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.transfer(1L, request));
+    assertTrue(ex.getMessage().contains("跨币种"));
+    verifyNoInteractions(transactionMapper, categoryMapper);
+  }
+
+  @Test
   @DisplayName("转账失败 - 余额不足")
   void transfer_insufficientBalance() {
     Account fromAccount = testAccount;
@@ -179,6 +206,7 @@ class TransactionServiceImplTest {
     toAccount.setId(2L);
     toAccount.setUserId(1L);
     toAccount.setName("银行卡");
+    toAccount.setCurrency("CNY");
     toAccount.setInitialBalance(new BigDecimal("1000.00"));
     toAccount.setStatus(1);
 
