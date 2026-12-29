@@ -96,6 +96,46 @@ class TransactionServiceImplTest {
   }
 
   @Test
+  @DisplayName("创建交易拒绝超过两位有效小数，避免 DECIMAL 自动舍入")
+  void create_rejectsSubCentAmount() {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
+    when(entityValidator.validateCategory(1L)).thenReturn(testCategory);
+
+    TransactionRequest request = buildRequest(1L, 1L, 2, new BigDecimal("1.005"), "precision", LocalDateTime.now());
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.create(1L, request));
+
+    assertTrue(ex.getMessage().contains("最多支持10位整数和2位小数"));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
+  @Test
+  @DisplayName("创建交易拒绝超过 DECIMAL(12,2) 整数范围的金额")
+  void create_rejectsAmountOutsideDecimalRange() {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
+    when(entityValidator.validateCategory(1L)).thenReturn(testCategory);
+
+    TransactionRequest request = buildRequest(1L, 1L, 2, new BigDecimal("10000000000.00"), "overflow", LocalDateTime.now());
+    assertThrows(BusinessException.class, () -> transactionService.create(1L, request));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
+  @Test
+  @DisplayName("转账在加锁前拒绝超过两位有效小数")
+  void transfer_rejectsSubCentAmountBeforeLocking() {
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("10.001"));
+
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.transfer(1L, request));
+
+    assertTrue(ex.getMessage().contains("最多支持10位整数和2位小数"));
+    verifyNoInteractions(accountMapper, transactionMapper, categoryMapper);
+  }
+
+  @Test
   @DisplayName("创建失败 - 账户不存在或已禁用")
   void create_accountInvalid() {
     when(entityValidator.validateAccount(1L, 999L)).thenThrow(new BusinessException(3004, "账户不存在或已禁用"));
