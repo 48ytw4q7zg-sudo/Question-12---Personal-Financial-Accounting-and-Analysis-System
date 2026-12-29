@@ -252,11 +252,15 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(2L);
     request.setAmount(new BigDecimal("100.00"));
+    request.setIdempotencyKey("transfer-currency-0001");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
     assertTrue(ex.getMessage().contains("跨币种"));
-    verifyNoInteractions(transactionMapper, categoryMapper);
+    verify(transactionMapper, never()).selectAccountIncome(anyLong(), anyLong());
+    verify(transactionMapper, never()).selectAccountExpense(anyLong(), anyLong());
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+    verifyNoInteractions(categoryMapper);
   }
 
   @Test
