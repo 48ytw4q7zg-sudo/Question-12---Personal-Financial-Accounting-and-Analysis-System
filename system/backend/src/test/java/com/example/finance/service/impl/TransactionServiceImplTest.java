@@ -64,6 +64,7 @@ class TransactionServiceImplTest {
 
   @BeforeEach
   void setUp() {
+    when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString())).thenReturn(1);
     testAccount = new Account();
     testAccount.setId(1L);
     testAccount.setUserId(1L);
@@ -127,6 +128,7 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(2L);
     request.setAmount(new BigDecimal("10.001"));
+    request.setIdempotencyKey("transfer-key-subcent-1");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
@@ -224,6 +226,7 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(1L);
     request.setAmount(new BigDecimal("100.00"));
+    request.setIdempotencyKey("transfer-key-100-0001");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
@@ -257,6 +260,83 @@ class TransactionServiceImplTest {
   }
 
   @Test
+  @DisplayName("相同幂等键与请求重试时只创建一组转账")
+  void transfer_replayReturnsExistingPairWithoutInsertingAgain() {
+    Account to = new Account();
+    to.setId(2L); to.setUserId(1L); to.setName("银行卡"); to.setCurrency("CNY");
+    to.setInitialBalance(new BigDecimal("1000.00")); to.setStatus(1);
+    when(accountMapper.selectByIdForUpdate(1L)).thenReturn(testAccount);
+    when(accountMapper.selectByIdForUpdate(2L)).thenReturn(to);
+    when(categoryMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(testCategory);
+    when(categoryMapper.selectById(1L)).thenReturn(testCategory);
+    when(transactionMapper.selectAccountIncome(1L, 1L)).thenReturn(BigDecimal.ZERO);
+    when(transactionMapper.selectAccountExpense(1L, 1L)).thenReturn(BigDecimal.ZERO);
+    String key = "transfer-replay-0001";
+    String[] hash = new String[1], transferId = new String[1];
+    when(transactionMapper.insertTransferIdempotencyIfAbsent(eq(1L), eq(key), anyString(), anyString()))
+        .thenAnswer(inv -> {
+          if (transferId[0] == null) {
+            hash[0] = inv.getArgument(2);
+            transferId[0] = inv.getArgument(3);
+            return 1;
+          }
+          return 0;
+        });
+    when(transactionMapper.selectTransferIdempotencyForUpdate(1L, key)).thenAnswer(inv -> {
+      com.example.finance.entity.TransferIdempotencyRecord record = new com.example.finance.entity.TransferIdempotencyRecord();
+      record.setRequestHash(hash[0]);
+      record.setTransferId(transferId[0]);
+      return record;
+    });
+    when(transactionMapper.selectList(any(LambdaQueryWrapper.class))).thenAnswer(inv ->
+        java.util.List.of(
+            buildTransaction(10L, 1L, 1L, 2, new BigDecimal("100.00"), "A → B(转出)", transferId[0]),
+            buildTransaction(11L, 2L, 1L, 1, new BigDecimal("100.00"), "A → B(转入)", transferId[0])));
+    when(transactionMapper.insert(any(Transaction.class))).thenAnswer(inv -> {
+      Transaction row = inv.getArgument(0);
+      row.setId(row.getType() == 2 ? 10L : 11L);
+      return 1;
+    });
+
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("100.00"));
+    request.setNote("replay");
+    request.setIdempotencyKey(key);
+
+    TransferDTO first = transactionService.transfer(1L, request);
+    TransferDTO replay = transactionService.transfer(1L, request);
+
+    assertEquals(first.getTransferId(), replay.getTransferId());
+    verify(transactionMapper, times(2)).insert(any(Transaction.class));
+    verify(transactionMapper, times(2))
+        .insertTransferIdempotencyIfAbsent(eq(1L), eq(key), anyString(), anyString());
+  }
+
+  @Test
+  @DisplayName("幂等键不能复用于不同转账内容")
+  void transfer_rejectsIdempotencyKeyWithDifferentPayload() {
+    String key = "transfer-key-conflict-1";
+    when(transactionMapper.insertTransferIdempotencyIfAbsent(eq(1L), eq(key), anyString(), anyString())).thenReturn(0);
+    com.example.finance.entity.TransferIdempotencyRecord existing = new com.example.finance.entity.TransferIdempotencyRecord();
+    existing.setRequestHash("0".repeat(64));
+    existing.setTransferId("existing-transfer-id");
+    when(transactionMapper.selectTransferIdempotencyForUpdate(1L, key)).thenReturn(existing);
+
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("100.00"));
+    request.setIdempotencyKey(key);
+
+    BusinessException error = assertThrows(BusinessException.class,
+        () -> transactionService.transfer(1L, request));
+    assertEquals(3014, error.getCode());
+    verifyNoInteractions(accountMapper, categoryMapper);
+  }
+
+  @Test
   @DisplayName("转账失败 - 余额不足")
   void transfer_insufficientBalance() {
     Account fromAccount = testAccount;
@@ -278,6 +358,7 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(2L);
     request.setAmount(new BigDecimal("10000.00"));
+    request.setIdempotencyKey("transfer-key-10000-01");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));

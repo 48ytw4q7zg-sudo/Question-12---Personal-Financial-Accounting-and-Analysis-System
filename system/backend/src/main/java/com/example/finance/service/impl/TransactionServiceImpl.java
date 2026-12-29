@@ -81,6 +81,8 @@ package com.example.finance.service.impl;
 
 import java.math.RoundingMode;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.finance.common.BusinessException;
@@ -92,6 +94,8 @@ import com.example.finance.common.enums.TransactionType;
 import com.example.finance.entity.Account;
 import com.example.finance.entity.Category;
 import com.example.finance.entity.Transaction;
+import com.example.finance.entity.TransferIdempotencyRecord;
+import com.example.finance.entity.CsvImportBatchRecord;
 import com.example.finance.entity.dto.ImportResultDTO;
 import com.example.finance.entity.dto.TransactionDTO;
 import com.example.finance.entity.dto.TransactionRequest;
@@ -111,6 +115,10 @@ import org.springframework.web.multipart.MultipartFile;
 import com.opencsv.CSVReader;
 
 import java.io.InputStreamReader;
+import java.io.ByteArrayInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -171,6 +179,7 @@ public class TransactionServiceImpl implements TransactionService {
   private static final int CSV_MAX_RECORDS = 1000;
   // 分页大小上限保护：防止一次查询海量数据导致 OOM
   private static final int MAX_PAGE_SIZE = 100;
+  private static final ObjectMapper IDEMPOTENCY_JSON = new ObjectMapper();
 
   /** -> TransactionMapper：交易记录 CRUD + 统计聚合查询数据访问 */
   private final TransactionMapper transactionMapper;
@@ -407,6 +416,28 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.SAME_TRANSFER_ACCOUNT.getCode(), ErrorCode.SAME_TRANSFER_ACCOUNT.getMsg());  // ErrorCode 3008="转出账户和转入账户不能相同"
     }
 
+    String idempotencyKey = request.getIdempotencyKey() == null ? "" : request.getIdempotencyKey().trim();
+    if (idempotencyKey.length() < 16 || idempotencyKey.length() > 64) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账幂等键长度必须为16至64个字符");
+    }
+    String requestHash = transferRequestHash(request);
+    String candidateTransferId = UUID.randomUUID().toString();
+    int claimInserted = transactionMapper.insertTransferIdempotencyIfAbsent(
+        userId, idempotencyKey, requestHash, candidateTransferId);
+    TransferIdempotencyRecord priorTransfer = null;
+    if (claimInserted == 0) {
+      priorTransfer = transactionMapper.selectTransferIdempotencyForUpdate(userId, idempotencyKey);
+      if (priorTransfer == null) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "转账幂等记录读取失败，请重试");
+      }
+      if (!requestHash.equals(priorTransfer.getRequestHash())) {
+        throw new BusinessException(ErrorCode.IDEMPOTENCY_KEY_CONFLICT.getCode(),
+            ErrorCode.IDEMPOTENCY_KEY_CONFLICT.getMsg());
+      }
+    } else if (claimInserted != 1) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "转账幂等记录写入失败，请重试");
+    }
+
     // ★★【答辩·第2步：死锁预防——按账户ID升序加 FOR UPDATE 悲观锁】★★
     //  做什么：Math.min/max 取两个账户ID的较小值和较大值，先锁小的再锁大的
     //  selectByIdForUpdate() = SELECT * FROM account WHERE id=? FOR UPDATE——InnoDB 行级排他锁
@@ -441,6 +472,26 @@ public class TransactionServiceImpl implements TransactionService {
     }
     if (!fromCurrency.equals(toCurrency)) {
       throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "暂不支持跨币种直接转账，请先使用同币种账户");
+    }
+
+    if (priorTransfer != null) {
+      List<Transaction> legs = transactionMapper.selectList(
+          new LambdaQueryWrapper<Transaction>()
+              .eq(Transaction::getUserId, userId)
+              .eq(Transaction::getTransferId, priorTransfer.getTransferId()));
+      Transaction out = legs.stream().filter(row ->
+          Objects.equals(row.getType(), TransactionType.EXPENSE.getValue())).findFirst().orElse(null);
+      Transaction in = legs.stream().filter(row ->
+          Objects.equals(row.getType(), TransactionType.INCOME.getValue())).findFirst().orElse(null);
+      if (legs.size() != 2 || out == null || in == null) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "已提交的转账记录不完整，请联系管理员核对");
+      }
+      Category existingCategory = categoryMapper.selectById(out.getCategoryId());
+      TransferDTO replay = new TransferDTO();
+      replay.setTransferId(priorTransfer.getTransferId());
+      replay.setOutRecord(toDTO(out, fromAccount, existingCategory));
+      replay.setInRecord(toDTO(in, toAccount, existingCategory));
+      return replay;
     }
 
     // ★★【答辩·第3步：余额校验——BigDecimal 精度计算】★★
@@ -479,7 +530,7 @@ public class TransactionServiceImpl implements TransactionService {
     //  为什么复式记账：转出(支出)记一条+转入(收入)记一条——两条记录金额相等方向相反
     //    这样"账户A余额减少"和"账户B余额增加"都有据可查，资金流向完全可追溯
     //  @Transactional的作用体现在这里：转出INSERT成功但转入INSERT失败→整个事务回滚→转出也撤销→不会"钱扣了没到账"
-    String transferId = UUID.randomUUID().toString();
+    String transferId = candidateTransferId;
 
     LocalDateTime now = LocalDateTime.now();  // ★ 统一时间戳：两条记录用同一时刻，保证时间一致性
     String note = request.getNote() != null ? request.getNote() : "";
@@ -553,13 +604,39 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.CSV_FORMAT_ONLY.getCode(), ErrorCode.CSV_FORMAT_ONLY.getMsg());  // 抛出格式异常
     }
 
+    byte[] csvBytes;
+    try {
+      csvBytes = file.getBytes();
+    } catch (java.io.IOException ex) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), ErrorCode.CSV_READ_ERROR.getMsg());
+    }
+    String fileSha256 = sha256Hex(csvBytes);
+    int batchInserted = transactionMapper.insertCsvImportIfAbsent(userId, accountId, fileSha256);
+    CsvImportBatchRecord importBatch = transactionMapper.selectCsvImportForUpdate(userId, accountId, fileSha256);
+    if (importBatch == null) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入幂等记录读取失败，请重试");
+    }
+    if (batchInserted == 0) {
+      if (importBatch.getResultJson() == null || importBatch.getResultJson().isBlank()) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "相同CSV导入尚未完成，请稍后重试");
+      }
+      try {
+        return IDEMPOTENCY_JSON.readValue(importBatch.getResultJson(), ImportResultDTO.class);
+      } catch (JsonProcessingException ex) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "已保存的CSV导入结果损坏，无法安全重放");
+      }
+    }
+    if (batchInserted != 1) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入幂等记录写入失败，请重试");
+    }
+
     ImportResultDTO result = new ImportResultDTO();  // 创建导入结果DTO
 
     // 预加载所有分类到 Map，避免循环内逐行 selectById（种子数据仅13条，1次查询覆盖全部）
     Map<Long, Category> categoryCache = categoryMapper.selectList(new LambdaQueryWrapper<Category>()).stream()  // 一次查询所有分类
         .collect(Collectors.toMap(Category::getId, c -> c));  // 分类ID→分类对象映射
 
-    try (CSVReader reader = new CSVReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {  // 创建CSV读取器
+    try (CSVReader reader = new CSVReader(new InputStreamReader(new ByteArrayInputStream(csvBytes), StandardCharsets.UTF_8))) {  // 创建CSV读取器
       String[] line;  // 每行数据
       boolean firstLine = true;  // 是否首行(表头)
       int rowNumber = 1; // 行号从1开始，表头是第1行
@@ -680,7 +757,31 @@ public class TransactionServiceImpl implements TransactionService {
     }
 
     result.setFailCount(result.getFailRows().size());  // 统计失败总数
+    try {
+      String resultJson = IDEMPOTENCY_JSON.writeValueAsString(result);
+      int completed = transactionMapper.completeCsvImport(importBatch.getId(), resultJson);
+      if (completed != 1) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入结果未能持久化，事务已回滚");
+      }
+    } catch (JsonProcessingException ex) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入结果序列化失败，事务已回滚");
+    }
     return result;  // 返回导入结果
+  }
+
+  private static String transferRequestHash(TransferRequest request) {
+    String canonical = request.getFromAccountId() + "\n" + request.getToAccountId() + "\n"
+        + request.getAmount().stripTrailingZeros().toPlainString() + "\n"
+        + (request.getNote() == null ? "" : request.getNote());
+    return sha256Hex(canonical.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static String sha256Hex(byte[] bytes) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    } catch (NoSuchAlgorithmException ex) {
+      throw new IllegalStateException("SHA-256 is required by the Java runtime", ex);
+    }
   }
 
   private static boolean isCategoryDirectionCompatible(Category category, Integer transactionType) {

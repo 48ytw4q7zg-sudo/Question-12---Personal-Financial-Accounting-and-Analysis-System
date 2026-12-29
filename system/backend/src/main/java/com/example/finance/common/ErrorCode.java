@@ -74,6 +74,8 @@ public enum ErrorCode {  // 错误码枚举（每个枚举实例 = 不可变的 
   RECORD_NOT_FOUND(3011, "收支记录不存在"),
   /** 3013=请求参数不合法（通用参数校验失败 · EntityValidator + Controller 层校验） */
   PARAM_INVALID(3013, "请求参数不合法"),
+  /** 3014=幂等键已被另一份请求内容使用 */
+  IDEMPOTENCY_KEY_CONFLICT(3014, "幂等键已用于另一笔不同内容的转账"),
 
   // ========== 预算模块 4001-4099 ==========
   /** 4002=预算仅可设置在支出分类上（创建/修改预算时校验 · BudgetServiceImpl.create()/update()） */

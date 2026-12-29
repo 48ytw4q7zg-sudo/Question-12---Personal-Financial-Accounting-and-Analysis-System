@@ -23,6 +23,9 @@ import com.example.finance.entity.dto.MonthlySummaryDTO;
 import com.example.finance.entity.dto.MonthlyTrendDTO;
 import com.example.finance.entity.dto.TransactionDTO;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.session.RowBounds;
 
@@ -229,4 +232,48 @@ public interface TransactionMapper extends BaseMapper<Transaction> {
    * @return 每账户的支出汇总（accountId + totalExpense）
    */
   List<AccountBatchExpenseDTO> selectAccountExpenseBatch(@Param("userId") Long userId, @Param("accountIds") List<Long> accountIds);
+
+  @Insert("""
+      INSERT IGNORE INTO transfer_idempotency
+        (user_id, idempotency_key, request_hash, transfer_id, created_at)
+      VALUES (#{userId}, #{idempotencyKey}, #{requestHash}, #{transferId}, CURRENT_TIMESTAMP)
+      """)
+  int insertTransferIdempotencyIfAbsent(@Param("userId") Long userId,
+      @Param("idempotencyKey") String idempotencyKey, @Param("requestHash") String requestHash,
+      @Param("transferId") String transferId);
+
+  @Select("""
+      SELECT id, user_id AS userId, idempotency_key AS idempotencyKey,
+             request_hash AS requestHash, transfer_id AS transferId
+      FROM transfer_idempotency
+      WHERE user_id = #{userId} AND idempotency_key = #{idempotencyKey}
+      FOR UPDATE
+      """)
+  TransferIdempotencyRecord selectTransferIdempotencyForUpdate(
+      @Param("userId") Long userId, @Param("idempotencyKey") String idempotencyKey);
+
+  @Insert("""
+      INSERT IGNORE INTO csv_import_batch (user_id, account_id, file_sha256, created_at)
+      VALUES (#{userId}, #{accountId}, #{fileSha256}, CURRENT_TIMESTAMP)
+      """)
+  int insertCsvImportIfAbsent(@Param("userId") Long userId,
+      @Param("accountId") Long accountId, @Param("fileSha256") String fileSha256);
+
+  @Select("""
+      SELECT id, user_id AS userId, account_id AS accountId,
+             file_sha256 AS fileSha256, result_json AS resultJson
+      FROM csv_import_batch
+      WHERE user_id = #{userId} AND account_id = #{accountId}
+        AND file_sha256 = #{fileSha256}
+      FOR UPDATE
+      """)
+  CsvImportBatchRecord selectCsvImportForUpdate(@Param("userId") Long userId,
+      @Param("accountId") Long accountId, @Param("fileSha256") String fileSha256);
+
+  @Update("""
+      UPDATE csv_import_batch
+      SET result_json = #{resultJson}, completed_at = CURRENT_TIMESTAMP
+      WHERE id = #{id} AND result_json IS NULL
+      """)
+  int completeCsvImport(@Param("id") Long id, @Param("resultJson") String resultJson);
 }

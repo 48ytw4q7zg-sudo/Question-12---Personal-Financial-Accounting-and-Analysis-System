@@ -185,6 +185,7 @@ class CrossModuleIntegrationTest {
 
     @Test @DisplayName("链: 转账成功→两账户余额守恒(转出-支出+转入+收入=0)")
     void transfer_balanceConservation() {
+      when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString())).thenReturn(1);
       when(accountMapper.selectByIdForUpdate(1L)).thenReturn(fromAcct);
       when(accountMapper.selectByIdForUpdate(2L)).thenReturn(toAcct);
       when(categoryMapper.selectOne(any(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class))).thenReturn(cat);
@@ -193,7 +194,7 @@ class CrossModuleIntegrationTest {
       when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
 
       TransferRequest req = new TransferRequest();
-      req.setFromAccountId(1L); req.setToAccountId(2L); req.setAmount(new BigDecimal("500.00"));
+      req.setFromAccountId(1L); req.setToAccountId(2L); req.setAmount(new BigDecimal("500.00")); req.setIdempotencyKey("cross-module-transfer-0001");
 
       TransferDTO result = transactionService.transfer(1L, req);
       assertNotNull(result.getTransferId());

@@ -4,6 +4,10 @@ All notable changes to the Personal Financial Accounting and Analysis System are
 
 ## [Unreleased]
 
+### Added
+- Database-backed idempotency for transfers and CSV imports, including safe replay of previous results.
+- CI backup/restore round-trip validation with checksums, row counts and paired-transfer integrity.
+
 ### Fixed
 - Reject transaction and transfer amounts that exceed the database `DECIMAL(12,2)` precision instead of relying on implicit rounding.
 - Reject CSV rows with sub-cent precision rather than silently rounding them during import.

@@ -96,6 +96,7 @@ const loading = ref(false)          // 初始加载状态
 const submitting = ref(false)       // 提交 loading
 const formRef = ref(null)           // 表单引用
 const accountList = ref([])         // 账户下拉选项列表
+const transferAttempt = ref({ fingerprint: '', key: '' }) // 同一请求超时重试复用幂等键
 
 const formData = reactive({
   fromAccountId: null,              // 转出账户ID
@@ -163,16 +164,27 @@ async function handleSubmit() {
   //  为什么不用防抖函数（debounce）：防抖延迟用户体验差——loading是最直观的"正在处理中"反馈
   submitting.value = true                                   // 开启提交loading
   try {
-    // ★★ 第3步：调用转账 API（核心步骤——从这里触发14节点全栈数据流）
+    const fingerprint = JSON.stringify({
+      fromAccountId: formData.fromAccountId,
+      toAccountId: formData.toAccountId,
+      amount: formData.amount,
+      note: formData.note || ''
+    })
+    if (transferAttempt.value.fingerprint !== fingerprint || !transferAttempt.value.key) {
+      transferAttempt.value = { fingerprint, key: crypto.randomUUID() }
+    }
+    const requestData = { ...formData, idempotencyKey: transferAttempt.value.key }
+    // 相同内容重试时复用同一幂等键，防止响应丢失后的重复扣款。
     //  做什么：await transfer(formData) → api/transaction.js 的 transfer() →
     //          request.js 请求拦截器注入 token → POST /api/v1/transaction/transfer →
     //          Vite Proxy → CorsFilter → LoginInterceptor → TransactionController →
     //          TransactionServiceImpl.transfer()（fail-fast→加锁→BigDecimal→复式记账→双条INSERT→COMMIT）
     //  为什么 await：等待后端完整处理转账并返回结果——不加 await 会直接跳过，前端不知道转账是否成功
-    await transfer(formData)                                // 调用转账API
+    await transfer(requestData)                             // 调用转账API
     // ★★ 第4步：成功处理
     //  做什么：① ElMessage.success 用户级反馈 ② resetFields() 清空表单 ③ loadAccounts() 刷新账户余额
     //  为什么刷新账户列表：转账后两个账户的余额都变了——调用 getAccountList() 从后端拿最新余额，不刷新用户看到的还是旧数字
+    transferAttempt.value = { fingerprint: '', key: '' }
     ElMessage.success('转账成功')                             // 成功提示
     formRef.value.resetFields()                              // 重置表单字段
     // 转账后刷新账户列表（余额可能已变化）
