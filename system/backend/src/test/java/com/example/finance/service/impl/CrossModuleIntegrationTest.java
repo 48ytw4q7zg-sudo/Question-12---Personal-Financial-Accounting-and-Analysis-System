@@ -177,14 +177,15 @@ class CrossModuleIntegrationTest {
 
     @BeforeEach void setUp() {
       fromAcct = new Account(); fromAcct.setId(1L); fromAcct.setUserId(1L); fromAcct.setName("银行卡");
-      fromAcct.setInitialBalance(new BigDecimal("10000.00")); fromAcct.setStatus(1);
+      fromAcct.setInitialBalance(new BigDecimal("10000.00")); fromAcct.setCurrency("CNY"); fromAcct.setStatus(1);
       toAcct = new Account(); toAcct.setId(2L); toAcct.setUserId(1L); toAcct.setName("现金");
-      toAcct.setInitialBalance(new BigDecimal("500.00")); toAcct.setStatus(1);
+      toAcct.setInitialBalance(new BigDecimal("500.00")); toAcct.setCurrency("CNY"); toAcct.setStatus(1);
       cat = new Category(); cat.setId(13L); cat.setName("其他"); cat.setType(1);
     }
 
     @Test @DisplayName("链: 转账成功→两账户余额守恒(转出-支出+转入+收入=0)")
     void transfer_balanceConservation() {
+      when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString())).thenReturn(1);
       when(accountMapper.selectByIdForUpdate(1L)).thenReturn(fromAcct);
       when(accountMapper.selectByIdForUpdate(2L)).thenReturn(toAcct);
       when(categoryMapper.selectOne(any(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class))).thenReturn(cat);
@@ -193,7 +194,7 @@ class CrossModuleIntegrationTest {
       when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
 
       TransferRequest req = new TransferRequest();
-      req.setFromAccountId(1L); req.setToAccountId(2L); req.setAmount(new BigDecimal("500.00"));
+      req.setFromAccountId(1L); req.setToAccountId(2L); req.setAmount(new BigDecimal("500.00")); req.setIdempotencyKey("cross-module-transfer-0001");
 
       TransferDTO result = transactionService.transfer(1L, req);
       assertNotNull(result.getTransferId());

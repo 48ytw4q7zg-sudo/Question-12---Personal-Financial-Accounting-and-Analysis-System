@@ -81,6 +81,8 @@ package com.example.finance.service.impl;
 
 import java.math.RoundingMode;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.finance.common.BusinessException;
@@ -92,6 +94,8 @@ import com.example.finance.common.enums.TransactionType;
 import com.example.finance.entity.Account;
 import com.example.finance.entity.Category;
 import com.example.finance.entity.Transaction;
+import com.example.finance.entity.TransferIdempotencyRecord;
+import com.example.finance.entity.CsvImportBatchRecord;
 import com.example.finance.entity.dto.ImportResultDTO;
 import com.example.finance.entity.dto.TransactionDTO;
 import com.example.finance.entity.dto.TransactionRequest;
@@ -111,6 +115,10 @@ import org.springframework.web.multipart.MultipartFile;
 import com.opencsv.CSVReader;
 
 import java.io.InputStreamReader;
+import java.io.ByteArrayInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -171,6 +179,7 @@ public class TransactionServiceImpl implements TransactionService {
   private static final int CSV_MAX_RECORDS = 1000;
   // 分页大小上限保护：防止一次查询海量数据导致 OOM
   private static final int MAX_PAGE_SIZE = 100;
+  private static final ObjectMapper IDEMPOTENCY_JSON = new ObjectMapper();
 
   /** -> TransactionMapper：交易记录 CRUD + 统计聚合查询数据访问 */
   private final TransactionMapper transactionMapper;
@@ -257,21 +266,17 @@ public class TransactionServiceImpl implements TransactionService {
     Account account = entityValidator.validateAccount(userId, request.getAccountId());
     // 校验分类存在并复用对象（调用 entity/EntityValidator.java 的 validateCategory 方法）
     Category category = entityValidator.validateCategory(request.getCategoryId());
+    validateCategoryDirection(category, request.getType());
 
-    // 业务校验：金额不能为空且必须大于零（TransactionType枚举定义在 common/enums/TransactionType.java）
-    if (request.getAmount() == null) {  // 金额为null
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额不能为空");  // 拒绝null金额
-    }
-    if (request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额必须大于0");  // 拒绝零或负金额
-    }
+    // 业务校验：金额必须为正数，且能无损存入 DECIMAL(12,2)。
+    BigDecimal amount = requireMoneyAmount(request.getAmount(), "金额");
 
     Transaction transaction = new Transaction();  // 创建交易记录实体
     transaction.setUserId(userId);  // 设置用户ID
     transaction.setAccountId(request.getAccountId());  // 设置账户ID(来源于entity/dto/TransactionRequest.java)
     transaction.setCategoryId(request.getCategoryId());  // 设置分类ID(来源于entity/dto/TransactionRequest.java)
     transaction.setType(request.getType());  // 设置交易类型(1=收入/2=支出，来源于common/enums/TransactionType.java)
-    transaction.setAmount(request.getAmount());  // 设置金额(已通过null和正数校验)
+    transaction.setAmount(amount);  // 设置已验证并规范到分的金额
     transaction.setNote(request.getNote());  // 设置备注
     transaction.setTime(request.getTime());  // 设置交易时间
     transaction.setCreateTime(LocalDateTime.now());  // 设置创建时间
@@ -322,19 +327,18 @@ public class TransactionServiceImpl implements TransactionService {
     // 普通交易记录允许更新全部字段，重新校验账户归属和分类存在，复用对象
     Account account = entityValidator.validateAccount(userId, request.getAccountId());  // 校验账户归属
     Category category = entityValidator.validateCategory(request.getCategoryId());  // 校验分类存在
+    validateCategoryDirection(category, request.getType());
     // P2-2 修复(Q-CR Loop1):普通交易更新时显式校验金额合法性(纵深防御)
     // 虽然 DTO 已 @Valid + @DecimalMin("0.01") 校验,但 Service 作为最后一道防线,
     // 防止有人绕过 Controller 直接调用 Service 接口(如内部服务、JUnit 单测),保护 DB 不受非法值污染
-    if (request.getAmount() == null || request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 普通交易金额必须>0
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额必须大于0");  // 抛出参数非法异常
-    }
+    BigDecimal amount = requireMoneyAmount(request.getAmount(), "金额");
     if (request.getType() == null) {  // 类型不能为空
       throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型不能为空");  // 抛出参数非法异常
     }
     transaction.setAccountId(request.getAccountId());  // 更新账户ID
     transaction.setCategoryId(request.getCategoryId());  // 更新分类ID
     transaction.setType(request.getType());  // 更新交易类型
-    transaction.setAmount(request.getAmount());  // 更新金额
+    transaction.setAmount(amount);  // 更新已验证并规范到分的金额
     transaction.setNote(request.getNote());  // 更新备注
     transaction.setTime(request.getTime());  // 更新交易时间
     transaction.setUpdateTime(LocalDateTime.now());  // 更新修改时间
@@ -406,15 +410,32 @@ public class TransactionServiceImpl implements TransactionService {
     //  做什么：金额非空+必须>0 + 禁止自己转自己
     //  为什么放加锁之前：快速失败不占用数据库连接池——校验不过直接抛异常，不需要获取行锁
     //  "先校验再锁"的思想：锁是最昂贵的数据库资源，任何可以在锁之前排除的错误都不应该占用锁
-    if (request.getAmount() == null) {  // 金额为null
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账金额不能为空");  // 拒绝null金额
-    }
-    if (request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账金额必须大于0");  // 拒绝零或负金额
-    }
+    BigDecimal transferAmount = requireMoneyAmount(request.getAmount(), "转账金额");
     // 校验不能转给自己(在加锁前完成,失败时不浪费锁资源)
     if (request.getFromAccountId().equals(request.getToAccountId())) {  // ★ 做什么：用equals比较两个Long对象的值 / 为什么放加锁前：自己转自己没有意义，及早发现及早拒绝
       throw new BusinessException(ErrorCode.SAME_TRANSFER_ACCOUNT.getCode(), ErrorCode.SAME_TRANSFER_ACCOUNT.getMsg());  // ErrorCode 3008="转出账户和转入账户不能相同"
+    }
+
+    String idempotencyKey = request.getIdempotencyKey() == null ? "" : request.getIdempotencyKey().trim();
+    if (idempotencyKey.length() < 16 || idempotencyKey.length() > 64) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账幂等键长度必须为16至64个字符");
+    }
+    String requestHash = transferRequestHash(request);
+    String candidateTransferId = UUID.randomUUID().toString();
+    int claimInserted = transactionMapper.insertTransferIdempotencyIfAbsent(
+        userId, idempotencyKey, requestHash, candidateTransferId);
+    TransferIdempotencyRecord priorTransfer = null;
+    if (claimInserted == 0) {
+      priorTransfer = transactionMapper.selectTransferIdempotencyForUpdate(userId, idempotencyKey);
+      if (priorTransfer == null) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "转账幂等记录读取失败，请重试");
+      }
+      if (!requestHash.equals(priorTransfer.getRequestHash())) {
+        throw new BusinessException(ErrorCode.IDEMPOTENCY_KEY_CONFLICT.getCode(),
+            ErrorCode.IDEMPOTENCY_KEY_CONFLICT.getMsg());
+      }
+    } else if (claimInserted != 1) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "转账幂等记录写入失败，请重试");
     }
 
     // ★★【答辩·第2步：死锁预防——按账户ID升序加 FOR UPDATE 悲观锁】★★
@@ -453,6 +474,26 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "暂不支持跨币种直接转账，请先使用同币种账户");
     }
 
+    if (priorTransfer != null) {
+      List<Transaction> legs = transactionMapper.selectList(
+          new LambdaQueryWrapper<Transaction>()
+              .eq(Transaction::getUserId, userId)
+              .eq(Transaction::getTransferId, priorTransfer.getTransferId()));
+      Transaction out = legs.stream().filter(row ->
+          Objects.equals(row.getType(), TransactionType.EXPENSE.getValue())).findFirst().orElse(null);
+      Transaction in = legs.stream().filter(row ->
+          Objects.equals(row.getType(), TransactionType.INCOME.getValue())).findFirst().orElse(null);
+      if (legs.size() != 2 || out == null || in == null) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "已提交的转账记录不完整，请联系管理员核对");
+      }
+      Category existingCategory = categoryMapper.selectById(out.getCategoryId());
+      TransferDTO replay = new TransferDTO();
+      replay.setTransferId(priorTransfer.getTransferId());
+      replay.setOutRecord(toDTO(out, fromAccount, existingCategory));
+      replay.setInRecord(toDTO(in, toAccount, existingCategory));
+      return replay;
+    }
+
     // ★★【答辩·第3步：余额校验——BigDecimal 精度计算】★★
     //  做什么：计算当前余额 = 账户初始余额 + 所有收入总和 - 所有支出总和
     //  BigDecimal.add()/subtract() 返回新对象（BigDecimal是不可变类），链式调用：initial.add(income).subtract(expense)
@@ -465,7 +506,7 @@ public class TransactionServiceImpl implements TransactionService {
     BigDecimal safeIncome = totalIncome != null ? totalIncome : BigDecimal.ZERO;  // ★ null→BigDecimal.ZERO，防止NPE
     BigDecimal safeExpense = totalExpense != null ? totalExpense : BigDecimal.ZERO;
     BigDecimal currentBalance = fromAccount.getInitialBalance().add(safeIncome).subtract(safeExpense);  // ★ BigDecimal三步计算：初始+收入-支出=当前余额
-    if (currentBalance.compareTo(request.getAmount()) < 0) {  // ★ compareTo<0 表示余额小于转账金额→不够扣
+    if (currentBalance.compareTo(transferAmount) < 0) {  // ★ compareTo<0 表示余额小于转账金额→不够扣
       throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE.getCode(), ErrorCode.INSUFFICIENT_BALANCE.getMsg());  // ErrorCode 3009="余额不足"
     }
 
@@ -489,7 +530,7 @@ public class TransactionServiceImpl implements TransactionService {
     //  为什么复式记账：转出(支出)记一条+转入(收入)记一条——两条记录金额相等方向相反
     //    这样"账户A余额减少"和"账户B余额增加"都有据可查，资金流向完全可追溯
     //  @Transactional的作用体现在这里：转出INSERT成功但转入INSERT失败→整个事务回滚→转出也撤销→不会"钱扣了没到账"
-    String transferId = UUID.randomUUID().toString();
+    String transferId = candidateTransferId;
 
     LocalDateTime now = LocalDateTime.now();  // ★ 统一时间戳：两条记录用同一时刻，保证时间一致性
     String note = request.getNote() != null ? request.getNote() : "";
@@ -503,7 +544,7 @@ public class TransactionServiceImpl implements TransactionService {
     outTransaction.setAccountId(request.getFromAccountId());
     outTransaction.setCategoryId(transferCategoryId);  // 转账统一归类为"其他"支出分类
     outTransaction.setType(TransactionType.EXPENSE.getValue());  // type=2=支出
-    outTransaction.setAmount(request.getAmount());
+    outTransaction.setAmount(transferAmount);
     outTransaction.setNote(outNote);
     outTransaction.setTime(now);
     outTransaction.setTransferId(transferId);  // ★ 关键：两条记录共用同一个transferId，前端据此显示"转出/转入"标签
@@ -517,7 +558,7 @@ public class TransactionServiceImpl implements TransactionService {
     inTransaction.setAccountId(request.getToAccountId());
     inTransaction.setCategoryId(transferCategoryId);  // 转入也归类为"其他"（收入类）
     inTransaction.setType(TransactionType.INCOME.getValue());  // type=1=收入——与转出的type=2相反，体现了"一出一入"
-    inTransaction.setAmount(request.getAmount());  // 转入金额与转出完全相等——转账不创造也不消灭金钱，只是转移
+    inTransaction.setAmount(transferAmount);  // 转入金额与转出完全相等——转账不创造也不消灭金钱，只是转移
     inTransaction.setNote(inNote);
     inTransaction.setTime(now);
     inTransaction.setTransferId(transferId);  // ★ 同一个transferId关联两条记录
@@ -563,13 +604,39 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.CSV_FORMAT_ONLY.getCode(), ErrorCode.CSV_FORMAT_ONLY.getMsg());  // 抛出格式异常
     }
 
+    byte[] csvBytes;
+    try {
+      csvBytes = file.getBytes();
+    } catch (java.io.IOException ex) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), ErrorCode.CSV_READ_ERROR.getMsg());
+    }
+    String fileSha256 = sha256Hex(csvBytes);
+    int batchInserted = transactionMapper.insertCsvImportIfAbsent(userId, accountId, fileSha256);
+    CsvImportBatchRecord importBatch = transactionMapper.selectCsvImportForUpdate(userId, accountId, fileSha256);
+    if (importBatch == null) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入幂等记录读取失败，请重试");
+    }
+    if (batchInserted == 0) {
+      if (importBatch.getResultJson() == null || importBatch.getResultJson().isBlank()) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "相同CSV导入尚未完成，请稍后重试");
+      }
+      try {
+        return IDEMPOTENCY_JSON.readValue(importBatch.getResultJson(), ImportResultDTO.class);
+      } catch (JsonProcessingException ex) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "已保存的CSV导入结果损坏，无法安全重放");
+      }
+    }
+    if (batchInserted != 1) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入幂等记录写入失败，请重试");
+    }
+
     ImportResultDTO result = new ImportResultDTO();  // 创建导入结果DTO
 
     // 预加载所有分类到 Map，避免循环内逐行 selectById（种子数据仅13条，1次查询覆盖全部）
     Map<Long, Category> categoryCache = categoryMapper.selectList(new LambdaQueryWrapper<Category>()).stream()  // 一次查询所有分类
         .collect(Collectors.toMap(Category::getId, c -> c));  // 分类ID→分类对象映射
 
-    try (CSVReader reader = new CSVReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {  // 创建CSV读取器
+    try (CSVReader reader = new CSVReader(new InputStreamReader(new ByteArrayInputStream(csvBytes), StandardCharsets.UTF_8))) {  // 创建CSV读取器
       String[] line;  // 每行数据
       boolean firstLine = true;  // 是否首行(表头)
       int rowNumber = 1; // 行号从1开始，表头是第1行
@@ -597,7 +664,15 @@ public class TransactionServiceImpl implements TransactionService {
           transaction.setAccountId(accountId);  // 设置账户ID
           long categoryId = Long.parseLong(line[CSV_COL_CATEGORY_ID].trim());
           int type = Integer.parseInt(line[CSV_COL_TYPE].trim());
-          BigDecimal amount = new BigDecimal(line[CSV_COL_AMOUNT].trim()).setScale(2, RoundingMode.HALF_UP);
+          BigDecimal amount = new BigDecimal(line[CSV_COL_AMOUNT].trim());
+          if (!hasValidMoneyPrecision(amount)) {
+            ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();
+            failRow.setRow(rowNumber);
+            failRow.setReason("金额必须为正数，且最多支持10位整数和两位小数: " + amount);
+            result.getFailRows().add(failRow);
+            continue;
+          }
+          amount = amount.setScale(2, RoundingMode.UNNECESSARY);
 
           // 语义校验：分类必须存在（从预加载缓存查询，避免逐行DB查询）
           Category category = categoryCache.get(categoryId);  // 从缓存查找分类
@@ -607,6 +682,14 @@ public class TransactionServiceImpl implements TransactionService {
             failRow.setReason("分类ID " + categoryId + " 不存在");  // 设置失败原因
             result.getFailRows().add(failRow);  // 加入失败列表
             continue;  // 继续下一行
+          }
+          // CategoryType uses 1=expense/2=income; TransactionType uses the inverse.
+          if (!isCategoryDirectionCompatible(category, type)) {
+            ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();
+            failRow.setRow(rowNumber);
+            failRow.setReason("分类方向与交易类型不匹配");
+            result.getFailRows().add(failRow);
+            continue;
           }
           // 语义校验：类型必须为 1(收入) 或 2(支出)
           if (type != TransactionType.INCOME.getValue() && type != TransactionType.EXPENSE.getValue()) {  // 类型非法
@@ -674,7 +757,80 @@ public class TransactionServiceImpl implements TransactionService {
     }
 
     result.setFailCount(result.getFailRows().size());  // 统计失败总数
+    try {
+      String resultJson = IDEMPOTENCY_JSON.writeValueAsString(result);
+      int completed = transactionMapper.completeCsvImport(importBatch.getId(), resultJson);
+      if (completed != 1) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入结果未能持久化，事务已回滚");
+      }
+    } catch (JsonProcessingException ex) {
+      throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入结果序列化失败，事务已回滚");
+    }
     return result;  // 返回导入结果
+  }
+
+  private static String transferRequestHash(TransferRequest request) {
+    String canonical = request.getFromAccountId() + "\n" + request.getToAccountId() + "\n"
+        + request.getAmount().stripTrailingZeros().toPlainString() + "\n"
+        + (request.getNote() == null ? "" : request.getNote());
+    return sha256Hex(canonical.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static String sha256Hex(byte[] bytes) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    } catch (NoSuchAlgorithmException ex) {
+      throw new IllegalStateException("SHA-256 is required by the Java runtime", ex);
+    }
+  }
+
+  private static boolean isCategoryDirectionCompatible(Category category, Integer transactionType) {
+    if (category == null) {
+      return false;
+    }
+    TransactionType transaction = TransactionType.fromValue(transactionType);
+    if (transaction == null) {
+      return false;
+    }
+    CategoryType expected = transaction == TransactionType.INCOME
+        ? CategoryType.INCOME
+        : CategoryType.EXPENSE;
+    return Objects.equals(category.getType(), expected.getValue());
+  }
+
+  private static void validateCategoryDirection(Category category, Integer transactionType) {
+    if (TransactionType.fromValue(transactionType) == null) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型不合法");
+    }
+    if (!isCategoryDirectionCompatible(category, transactionType)) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "分类方向与交易类型不匹配");
+    }
+  }
+
+  /**
+   * Validate monetary values against the database DECIMAL(12,2) contract.
+   * Extra non-zero fractional digits are rejected instead of silently rounded.
+   */
+  private static boolean hasValidMoneyPrecision(BigDecimal amount) {
+    if (amount == null) {
+      return false;
+    }
+    BigDecimal normalized = amount.stripTrailingZeros();
+    int integerDigits = Math.max(0, normalized.precision() - normalized.scale());
+    return normalized.scale() <= 2 && integerDigits <= 10;
+  }
+
+  private static BigDecimal requireMoneyAmount(BigDecimal amount, String label) {
+    if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), label + "必须大于0");
+    }
+    if (!hasValidMoneyPrecision(amount)) {
+      throw new BusinessException(
+          ErrorCode.PARAM_INVALID.getCode(),
+          label + "最多支持10位整数和2位小数，不能静默四舍五入"
+      );
+    }
+    return amount.setScale(2, RoundingMode.UNNECESSARY);
   }
 
   /**

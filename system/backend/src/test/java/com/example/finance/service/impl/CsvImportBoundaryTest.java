@@ -61,6 +61,16 @@ class CsvImportBoundaryTest {
   Account acct;
 
   @BeforeEach void setUp() {
+    lenient().when(transactionMapper.insertCsvImportIfAbsent(anyLong(), anyLong(), anyString())).thenReturn(1);
+    lenient().when(transactionMapper.selectCsvImportForUpdate(anyLong(), anyLong(), anyString())).thenAnswer(inv -> {
+      com.example.finance.entity.CsvImportBatchRecord record = new com.example.finance.entity.CsvImportBatchRecord();
+      record.setId(1L);
+      record.setUserId(inv.getArgument(0));
+      record.setAccountId(inv.getArgument(1));
+      record.setFileSha256(inv.getArgument(2));
+      return record;
+    });
+    lenient().when(transactionMapper.completeCsvImport(anyLong(), anyString())).thenReturn(1);
     acct = new Account(); acct.setId(1L); acct.setUserId(1L);
     acct.setName("测试账户"); acct.setInitialBalance(new BigDecimal("1000.00")); acct.setStatus(1);
   }
@@ -101,7 +111,7 @@ class CsvImportBoundaryTest {
     Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(1);
     Category cat3 = new Category(); cat3.setId(3L); cat3.setName("购物"); cat3.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(cat1, cat3));
-    String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,50.00,午餐\n2026-05-18 18:00:00,3,2,120.00,购物\n";
+    String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,50.00,lunch\n2026-05-18 18:00:00,3,2,120.00,shopping\n";
     MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
         csv.getBytes(StandardCharsets.UTF_8));
     when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
@@ -111,6 +121,28 @@ class CsvImportBoundaryTest {
     assertEquals(2, result.getSuccessCount());
     assertEquals(0, result.getFailCount());
     verify(transactionMapper, times(2)).insert(any(Transaction.class));
+  }
+
+  @Test @DisplayName("CSV: 相同文件重复导入时重放原结果")
+  void importCsv_sameFileIsIdempotent() throws Exception {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
+    when(transactionMapper.insertCsvImportIfAbsent(anyLong(), anyLong(), anyString())).thenReturn(0);
+    when(transactionMapper.selectCsvImportForUpdate(anyLong(), anyLong(), anyString())).thenAnswer(inv -> {
+      com.example.finance.entity.CsvImportBatchRecord record = new com.example.finance.entity.CsvImportBatchRecord();
+      record.setId(9L);
+      record.setResultJson("{\"successCount\":1,\"failCount\":0,\"failRows\":[]}");
+      return record;
+    });
+    String csv = "time,categoryId,type,amount,note\\n2026-05-18 12:00:00,1,2,50.00,lunch\\n";
+    MockMultipartFile upload = new MockMultipartFile("data.csv", "data.csv", "text/csv",
+        csv.getBytes(StandardCharsets.UTF_8));
+
+    ImportResultDTO replay = transactionService.importCsv(1L, upload, 1L);
+
+    assertEquals(1, replay.getSuccessCount());
+    assertEquals(0, replay.getFailCount());
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+    verify(transactionMapper, never()).completeCsvImport(anyLong(), anyString());
   }
 
   @Test @DisplayName("CSV: 小数分精度不合法时按失败行处理，不自动四舍五入")

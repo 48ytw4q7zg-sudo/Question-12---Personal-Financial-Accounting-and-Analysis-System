@@ -323,8 +323,11 @@ class BoundaryAndEquivalenceTest {
     void transfer_crossUser() {
       when(accountMapper.selectByIdForUpdate(1L)).thenReturn(acct);
       when(accountMapper.selectByIdForUpdate(2L)).thenReturn(null);
+      when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString()))
+          .thenReturn(1);
       TransferRequest req = new TransferRequest();
       req.setFromAccountId(1L); req.setToAccountId(2L); req.setAmount(new BigDecimal("100.00"));
+      req.setIdempotencyKey("boundary-transfer-0001");
       BusinessException ex = assertThrows(BusinessException.class,
           () -> transactionService.transfer(1L, req));
       assertEquals(3004, ex.getCode());

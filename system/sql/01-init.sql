@@ -13,6 +13,9 @@ CREATE DATABASE IF NOT EXISTS `finance_db`
 
 USE `finance_db`;
 
+DROP TABLE IF EXISTS `csv_import_batch`;
+DROP TABLE IF EXISTS `transfer_idempotency`;
+
 -- ============================================================
 -- 表 1: user（用户表 · P0）
 -- ============================================================
@@ -100,6 +103,30 @@ CREATE TABLE `transaction` (
   KEY `idx_transaction_time`         (`user_id`, `time`),
   KEY `idx_transaction_transfer_id`  (`transfer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收支记录表';
+
+CREATE TABLE `transfer_idempotency` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `idempotency_key` VARCHAR(64) NOT NULL,
+  `request_hash` CHAR(64) NOT NULL,
+  `transfer_id` VARCHAR(36) NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_transfer_idempotency_user_key` (`user_id`, `idempotency_key`),
+  UNIQUE KEY `uk_transfer_idempotency_transfer_id` (`transfer_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='转账幂等记录';
+
+CREATE TABLE `csv_import_batch` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `account_id` BIGINT NOT NULL,
+  `file_sha256` CHAR(64) NOT NULL,
+  `result_json` LONGTEXT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `completed_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_csv_import_user_account_hash` (`user_id`, `account_id`, `file_sha256`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='CSV导入幂等记录';
 
 -- ============================================================
 -- 表 5: budget（预算表 · P1）

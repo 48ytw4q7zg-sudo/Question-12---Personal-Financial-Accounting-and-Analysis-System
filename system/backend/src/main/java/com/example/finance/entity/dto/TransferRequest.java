@@ -7,6 +7,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
 // Jakarta Bean Validation — 非空校验（必填字段）
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotBlank;
 // Jakarta Bean Validation — 字符串长度校验（备注 ≤ 200 字符）
 import jakarta.validation.constraints.Size;
 // Lombok 自动生成 getter/setter/toString/equals/hashCode
@@ -46,4 +47,9 @@ public class TransferRequest {
   /** 转账备注（≤200 字符，可选） */
   @Size(max = 200, message = "备注长度不能超过200")
   private String note;
+
+  /** 同一笔转账在超时重试时必须复用的幂等键（建议使用 UUID） */
+  @NotBlank(message = "转账幂等键不能为空")
+  @Size(min = 16, max = 64, message = "转账幂等键长度必须为16至64个字符")
+  private String idempotencyKey;
 }

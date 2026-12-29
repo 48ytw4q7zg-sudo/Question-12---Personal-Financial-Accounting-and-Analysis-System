@@ -487,10 +487,13 @@ class OrthogonalAndUserScenarioTest {
       when(categoryMapper.selectOne(any(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class))).thenReturn(transferCat);
       when(transactionMapper.selectAccountIncome(anyLong(), anyLong())).thenReturn(BigDecimal.ZERO);
       when(transactionMapper.selectAccountExpense(anyLong(), anyLong())).thenReturn(BigDecimal.ZERO);
+      when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString()))
+          .thenReturn(1);
       when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
 
       TransferRequest req = new TransferRequest();
       req.setFromAccountId(1L); req.setToAccountId(2L); req.setAmount(new BigDecimal("100.00"));
+      req.setIdempotencyKey("orthogonal-transfer-0001");
       TransferDTO result = transactionService.transfer(1L, req);
 
       assertNotNull(result.getTransferId());

@@ -64,6 +64,7 @@ class TransactionServiceImplTest {
 
   @BeforeEach
   void setUp() {
+    lenient().when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString())).thenReturn(1);
     testAccount = new Account();
     testAccount.setId(1L);
     testAccount.setUserId(1L);
@@ -96,6 +97,47 @@ class TransactionServiceImplTest {
   }
 
   @Test
+  @DisplayName("创建交易拒绝超过两位有效小数，避免 DECIMAL 自动舍入")
+  void create_rejectsSubCentAmount() {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
+    when(entityValidator.validateCategory(1L)).thenReturn(testCategory);
+
+    TransactionRequest request = buildRequest(1L, 1L, 2, new BigDecimal("1.005"), "precision", LocalDateTime.now());
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.create(1L, request));
+
+    assertTrue(ex.getMessage().contains("最多支持10位整数和2位小数"));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
+  @Test
+  @DisplayName("创建交易拒绝超过 DECIMAL(12,2) 整数范围的金额")
+  void create_rejectsAmountOutsideDecimalRange() {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
+    when(entityValidator.validateCategory(1L)).thenReturn(testCategory);
+
+    TransactionRequest request = buildRequest(1L, 1L, 2, new BigDecimal("10000000000.00"), "overflow", LocalDateTime.now());
+    assertThrows(BusinessException.class, () -> transactionService.create(1L, request));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
+  @Test
+  @DisplayName("转账在加锁前拒绝超过两位有效小数")
+  void transfer_rejectsSubCentAmountBeforeLocking() {
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("10.001"));
+    request.setIdempotencyKey("transfer-key-subcent-1");
+
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.transfer(1L, request));
+
+    assertTrue(ex.getMessage().contains("最多支持10位整数和2位小数"));
+    verifyNoInteractions(accountMapper, transactionMapper, categoryMapper);
+  }
+
+  @Test
   @DisplayName("创建失败 - 账户不存在或已禁用")
   void create_accountInvalid() {
     when(entityValidator.validateAccount(1L, 999L)).thenThrow(new BusinessException(3004, "账户不存在或已禁用"));
@@ -116,6 +158,24 @@ class TransactionServiceImplTest {
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.create(1L, request));
     assertEquals(3005, ex.getCode());
+  }
+
+  @Test
+  @DisplayName("创建交易拒绝与分类收支方向不一致的类别")
+  void create_rejectsCategoryDirectionMismatch() {
+    Category incomeCategory = new Category();
+    incomeCategory.setId(13L);
+    incomeCategory.setName("工资");
+    incomeCategory.setType(2);
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
+    when(entityValidator.validateCategory(13L)).thenReturn(incomeCategory);
+
+    TransactionRequest request = buildRequest(1L, 13L, 2, new BigDecimal("100.00"), "wrong direction", LocalDateTime.now());
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.create(1L, request));
+
+    assertTrue(ex.getMessage().contains("分类方向"));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
   }
 
   @Test
@@ -166,6 +226,7 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(1L);
     request.setAmount(new BigDecimal("100.00"));
+    request.setIdempotencyKey("transfer-key-100-0001");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
@@ -191,11 +252,92 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(2L);
     request.setAmount(new BigDecimal("100.00"));
+    request.setIdempotencyKey("transfer-currency-0001");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
     assertTrue(ex.getMessage().contains("跨币种"));
-    verifyNoInteractions(transactionMapper, categoryMapper);
+    verify(transactionMapper, never()).selectAccountIncome(anyLong(), anyLong());
+    verify(transactionMapper, never()).selectAccountExpense(anyLong(), anyLong());
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+    verifyNoInteractions(categoryMapper);
+  }
+
+  @Test
+  @DisplayName("相同幂等键与请求重试时只创建一组转账")
+  void transfer_replayReturnsExistingPairWithoutInsertingAgain() {
+    Account to = new Account();
+    to.setId(2L); to.setUserId(1L); to.setName("银行卡"); to.setCurrency("CNY");
+    to.setInitialBalance(new BigDecimal("1000.00")); to.setStatus(1);
+    when(accountMapper.selectByIdForUpdate(1L)).thenReturn(testAccount);
+    when(accountMapper.selectByIdForUpdate(2L)).thenReturn(to);
+    when(categoryMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(testCategory);
+    when(categoryMapper.selectById(1L)).thenReturn(testCategory);
+    when(transactionMapper.selectAccountIncome(1L, 1L)).thenReturn(BigDecimal.ZERO);
+    when(transactionMapper.selectAccountExpense(1L, 1L)).thenReturn(BigDecimal.ZERO);
+    String key = "transfer-replay-0001";
+    String[] hash = new String[1], transferId = new String[1];
+    when(transactionMapper.insertTransferIdempotencyIfAbsent(eq(1L), eq(key), anyString(), anyString()))
+        .thenAnswer(inv -> {
+          if (transferId[0] == null) {
+            hash[0] = inv.getArgument(2);
+            transferId[0] = inv.getArgument(3);
+            return 1;
+          }
+          return 0;
+        });
+    when(transactionMapper.selectTransferIdempotencyForUpdate(1L, key)).thenAnswer(inv -> {
+      com.example.finance.entity.TransferIdempotencyRecord record = new com.example.finance.entity.TransferIdempotencyRecord();
+      record.setRequestHash(hash[0]);
+      record.setTransferId(transferId[0]);
+      return record;
+    });
+    when(transactionMapper.selectList(any(LambdaQueryWrapper.class))).thenAnswer(inv ->
+        java.util.List.of(
+            buildTransaction(10L, 1L, 1L, 2, new BigDecimal("100.00"), "A → B(转出)", transferId[0]),
+            buildTransaction(11L, 2L, 1L, 1, new BigDecimal("100.00"), "A → B(转入)", transferId[0])));
+    when(transactionMapper.insert(any(Transaction.class))).thenAnswer(inv -> {
+      Transaction row = inv.getArgument(0);
+      row.setId(row.getType() == 2 ? 10L : 11L);
+      return 1;
+    });
+
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("100.00"));
+    request.setNote("replay");
+    request.setIdempotencyKey(key);
+
+    TransferDTO first = transactionService.transfer(1L, request);
+    TransferDTO replay = transactionService.transfer(1L, request);
+
+    assertEquals(first.getTransferId(), replay.getTransferId());
+    verify(transactionMapper, times(2)).insert(any(Transaction.class));
+    verify(transactionMapper, times(2))
+        .insertTransferIdempotencyIfAbsent(eq(1L), eq(key), anyString(), anyString());
+  }
+
+  @Test
+  @DisplayName("幂等键不能复用于不同转账内容")
+  void transfer_rejectsIdempotencyKeyWithDifferentPayload() {
+    String key = "transfer-key-conflict-1";
+    when(transactionMapper.insertTransferIdempotencyIfAbsent(eq(1L), eq(key), anyString(), anyString())).thenReturn(0);
+    com.example.finance.entity.TransferIdempotencyRecord existing = new com.example.finance.entity.TransferIdempotencyRecord();
+    existing.setRequestHash("0".repeat(64));
+    existing.setTransferId("existing-transfer-id");
+    when(transactionMapper.selectTransferIdempotencyForUpdate(1L, key)).thenReturn(existing);
+
+    TransferRequest request = new TransferRequest();
+    request.setFromAccountId(1L);
+    request.setToAccountId(2L);
+    request.setAmount(new BigDecimal("100.00"));
+    request.setIdempotencyKey(key);
+
+    BusinessException error = assertThrows(BusinessException.class,
+        () -> transactionService.transfer(1L, request));
+    assertEquals(3014, error.getCode());
+    verifyNoInteractions(accountMapper, categoryMapper);
   }
 
   @Test
@@ -220,6 +362,7 @@ class TransactionServiceImplTest {
     request.setFromAccountId(1L);
     request.setToAccountId(2L);
     request.setAmount(new BigDecimal("10000.00"));
+    request.setIdempotencyKey("transfer-key-10000-01");
 
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
