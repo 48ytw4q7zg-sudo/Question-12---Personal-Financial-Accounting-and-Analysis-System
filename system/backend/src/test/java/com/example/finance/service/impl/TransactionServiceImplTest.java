@@ -159,6 +159,24 @@ class TransactionServiceImplTest {
   }
 
   @Test
+  @DisplayName("创建交易拒绝与分类收支方向不一致的类别")
+  void create_rejectsCategoryDirectionMismatch() {
+    Category incomeCategory = new Category();
+    incomeCategory.setId(13L);
+    incomeCategory.setName("工资");
+    incomeCategory.setType(2);
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
+    when(entityValidator.validateCategory(13L)).thenReturn(incomeCategory);
+
+    TransactionRequest request = buildRequest(1L, 13L, 2, new BigDecimal("100.00"), "wrong direction", LocalDateTime.now());
+    BusinessException ex = assertThrows(BusinessException.class,
+        () -> transactionService.create(1L, request));
+
+    assertTrue(ex.getMessage().contains("分类方向"));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
+  @Test
   @DisplayName("更新成功")
   void update_success() {
     Transaction existing = buildTransaction(1L, 1L, 1L, 2, new BigDecimal("50.00"), "old", null);
