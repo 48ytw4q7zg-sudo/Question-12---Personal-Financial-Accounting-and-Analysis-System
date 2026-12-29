@@ -4,6 +4,10 @@ All notable changes to the Personal Financial Accounting and Analysis System are
 
 ## [Unreleased]
 
+### Tests
+- Align transfer test fixtures with the account schema's default CNY currency so same-currency transfer coverage mirrors persisted account data.
+- Preserve the two pre-existing CSV import boundary failures as separately tracked baseline issues; these tests failed before the cross-currency transfer guard was added.
+
 ### Financial correctness
 - Reject direct transfers between accounts with different currencies until the transaction model stores a transaction-time FX quote and separate native-currency debit/credit amounts. Same-currency transfers remain unchanged.
 
