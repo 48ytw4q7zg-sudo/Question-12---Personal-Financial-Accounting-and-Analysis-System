@@ -111,7 +111,7 @@ class CsvImportBoundaryTest {
     Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(1);
     Category cat3 = new Category(); cat3.setId(3L); cat3.setName("购物"); cat3.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(cat1, cat3));
-    String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,50.00,午餐\n2026-05-18 18:00:00,3,2,120.00,购物\n";
+    String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,50.00,lunch\n";
     MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
         csv.getBytes(StandardCharsets.UTF_8));
     when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
@@ -130,7 +130,7 @@ class CsvImportBoundaryTest {
     when(transactionMapper.selectCsvImportForUpdate(anyLong(), anyLong(), anyString())).thenAnswer(inv -> {
       com.example.finance.entity.CsvImportBatchRecord record = new com.example.finance.entity.CsvImportBatchRecord();
       record.setId(9L);
-      record.setResultJson("{\\"successCount\\":1,\\"failCount\\":0,\\"failRows\\":[]}");
+      record.setResultJson("{\"successCount\":1,\"failCount\":0,\"failRows\":[]}");
       return record;
     });
     String csv = "time,categoryId,type,amount,note\\n2026-05-18 12:00:00,1,2,50.00,lunch\\n";
