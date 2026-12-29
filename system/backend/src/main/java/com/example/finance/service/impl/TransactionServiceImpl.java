@@ -257,6 +257,7 @@ public class TransactionServiceImpl implements TransactionService {
     Account account = entityValidator.validateAccount(userId, request.getAccountId());
     // 校验分类存在并复用对象（调用 entity/EntityValidator.java 的 validateCategory 方法）
     Category category = entityValidator.validateCategory(request.getCategoryId());
+    validateCategoryDirection(category, request.getType());
 
     // 业务校验：金额必须为正数，且能无损存入 DECIMAL(12,2)。
     BigDecimal amount = requireMoneyAmount(request.getAmount(), "金额");
@@ -317,6 +318,7 @@ public class TransactionServiceImpl implements TransactionService {
     // 普通交易记录允许更新全部字段，重新校验账户归属和分类存在，复用对象
     Account account = entityValidator.validateAccount(userId, request.getAccountId());  // 校验账户归属
     Category category = entityValidator.validateCategory(request.getCategoryId());  // 校验分类存在
+    validateCategoryDirection(category, request.getType());
     // P2-2 修复(Q-CR Loop1):普通交易更新时显式校验金额合法性(纵深防御)
     // 虽然 DTO 已 @Valid + @DecimalMin("0.01") 校验,但 Service 作为最后一道防线,
     // 防止有人绕过 Controller 直接调用 Service 接口(如内部服务、JUnit 单测),保护 DB 不受非法值污染
@@ -589,7 +591,7 @@ public class TransactionServiceImpl implements TransactionService {
           if (!hasValidMoneyPrecision(amount)) {
             ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();
             failRow.setRow(rowNumber);
-            failRow.setReason("金额必须为正数，且最多支持10位整数和2位小数: " + amount);
+            failRow.setReason("金额必须为正数，且最多支持10位整数和两位小数: " + amount);
             result.getFailRows().add(failRow);
             continue;
           }
@@ -603,6 +605,14 @@ public class TransactionServiceImpl implements TransactionService {
             failRow.setReason("分类ID " + categoryId + " 不存在");  // 设置失败原因
             result.getFailRows().add(failRow);  // 加入失败列表
             continue;  // 继续下一行
+          }
+          // CategoryType uses 1=expense/2=income; TransactionType uses the inverse.
+          if (!isCategoryDirectionCompatible(category, type)) {
+            ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();
+            failRow.setRow(rowNumber);
+            failRow.setReason("分类方向与交易类型不匹配");
+            result.getFailRows().add(failRow);
+            continue;
           }
           // 语义校验：类型必须为 1(收入) 或 2(支出)
           if (type != TransactionType.INCOME.getValue() && type != TransactionType.EXPENSE.getValue()) {  // 类型非法
@@ -671,6 +681,29 @@ public class TransactionServiceImpl implements TransactionService {
 
     result.setFailCount(result.getFailRows().size());  // 统计失败总数
     return result;  // 返回导入结果
+  }
+
+  private static boolean isCategoryDirectionCompatible(Category category, Integer transactionType) {
+    if (category == null) {
+      return false;
+    }
+    TransactionType transaction = TransactionType.fromValue(transactionType);
+    if (transaction == null) {
+      return false;
+    }
+    CategoryType expected = transaction == TransactionType.INCOME
+        ? CategoryType.INCOME
+        : CategoryType.EXPENSE;
+    return Objects.equals(category.getType(), expected.getValue());
+  }
+
+  private static void validateCategoryDirection(Category category, Integer transactionType) {
+    if (TransactionType.fromValue(transactionType) == null) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型不合法");
+    }
+    if (!isCategoryDirectionCompatible(category, transactionType)) {
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "分类方向与交易类型不匹配");
+    }
   }
 
   /**
