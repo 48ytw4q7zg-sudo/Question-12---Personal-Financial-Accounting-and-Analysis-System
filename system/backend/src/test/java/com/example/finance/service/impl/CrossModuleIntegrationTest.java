@@ -177,9 +177,9 @@ class CrossModuleIntegrationTest {
 
     @BeforeEach void setUp() {
       fromAcct = new Account(); fromAcct.setId(1L); fromAcct.setUserId(1L); fromAcct.setName("银行卡");
-      fromAcct.setInitialBalance(new BigDecimal("10000.00")); fromAcct.setStatus(1);
+      fromAcct.setInitialBalance(new BigDecimal("10000.00")); fromAcct.setCurrency("CNY"); fromAcct.setStatus(1);
       toAcct = new Account(); toAcct.setId(2L); toAcct.setUserId(1L); toAcct.setName("现金");
-      toAcct.setInitialBalance(new BigDecimal("500.00")); toAcct.setStatus(1);
+      toAcct.setInitialBalance(new BigDecimal("500.00")); toAcct.setCurrency("CNY"); toAcct.setStatus(1);
       cat = new Category(); cat.setId(13L); cat.setName("其他"); cat.setType(1);
     }
 
