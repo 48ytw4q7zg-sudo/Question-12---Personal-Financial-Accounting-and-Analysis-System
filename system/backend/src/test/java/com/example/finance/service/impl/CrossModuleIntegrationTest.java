@@ -334,8 +334,10 @@ class CrossModuleIntegrationTest {
       when(categoryMapper.selectById(4L)).thenReturn(cat);
       when(recurringBillMapper.updateById(any(RecurringBill.class))).thenReturn(1);
 
+      java.time.LocalDate today = java.time.LocalDate.now();
+      bill.setNextDueDate(today);
       recurringBillService.generate(1L, 1L);
-      assertEquals(java.time.LocalDate.of(2026,7,1), bill.getNextDueDate());
+      assertEquals(today.plusMonths(1), bill.getNextDueDate());
     }
   }
 
