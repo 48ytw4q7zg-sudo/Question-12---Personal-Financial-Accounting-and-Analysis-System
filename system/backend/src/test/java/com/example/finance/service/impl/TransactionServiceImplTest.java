@@ -64,7 +64,7 @@ class TransactionServiceImplTest {
 
   @BeforeEach
   void setUp() {
-    when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString())).thenReturn(1);
+    lenient().when(transactionMapper.insertTransferIdempotencyIfAbsent(anyLong(), anyString(), anyString(), anyString())).thenReturn(1);
     testAccount = new Account();
     testAccount.setId(1L);
     testAccount.setUserId(1L);

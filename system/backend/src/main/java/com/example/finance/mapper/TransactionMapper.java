@@ -16,6 +16,8 @@ package com.example.finance.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.example.finance.entity.Transaction;
+import com.example.finance.entity.TransferIdempotencyRecord;
+import com.example.finance.entity.CsvImportBatchRecord;
 import com.example.finance.entity.dto.AccountBatchExpenseDTO;
 import com.example.finance.entity.dto.AccountBatchIncomeDTO;
 import com.example.finance.entity.dto.CategorySummaryDTO;

@@ -61,8 +61,8 @@ class CsvImportBoundaryTest {
   Account acct;
 
   @BeforeEach void setUp() {
-    when(transactionMapper.insertCsvImportIfAbsent(anyLong(), anyLong(), anyString())).thenReturn(1);
-    when(transactionMapper.selectCsvImportForUpdate(anyLong(), anyLong(), anyString())).thenAnswer(inv -> {
+    lenient().when(transactionMapper.insertCsvImportIfAbsent(anyLong(), anyLong(), anyString())).thenReturn(1);
+    lenient().when(transactionMapper.selectCsvImportForUpdate(anyLong(), anyLong(), anyString())).thenAnswer(inv -> {
       com.example.finance.entity.CsvImportBatchRecord record = new com.example.finance.entity.CsvImportBatchRecord();
       record.setId(1L);
       record.setUserId(inv.getArgument(0));
@@ -70,7 +70,7 @@ class CsvImportBoundaryTest {
       record.setFileSha256(inv.getArgument(2));
       return record;
     });
-    when(transactionMapper.completeCsvImport(anyLong(), anyString())).thenReturn(1);
+    lenient().when(transactionMapper.completeCsvImport(anyLong(), anyString())).thenReturn(1);
     acct = new Account(); acct.setId(1L); acct.setUserId(1L);
     acct.setName("测试账户"); acct.setInitialBalance(new BigDecimal("1000.00")); acct.setStatus(1);
   }
