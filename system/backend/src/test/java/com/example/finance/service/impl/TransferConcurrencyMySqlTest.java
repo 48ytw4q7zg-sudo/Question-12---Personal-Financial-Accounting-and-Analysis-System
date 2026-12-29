@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  */
 @SpringBootTest(
     classes = Application.class,
-    webEnvironment = SpringBootTest.WebEnvironment.NONE)
+    webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 class TransferConcurrencyMySqlTest {
 
   private static final int CONCURRENT_REQUESTS = 8;
