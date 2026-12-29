@@ -287,8 +287,12 @@ class BoundaryAndEquivalenceTest {
 
     @Test @DisplayName("等价类: type=1收入 — 正确创建")
     void create_income() {
+      Category incomeCategory = new Category();
+      incomeCategory.setId(13L);
+      incomeCategory.setName("工资");
+      incomeCategory.setType(2); // CategoryType.INCOME
       when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
-      when(entityValidator.validateCategory(1L)).thenReturn(cat);
+      when(entityValidator.validateCategory(1L)).thenReturn(incomeCategory);
       when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
       TransactionRequest req = buildReq(1L, 1L, 1, new BigDecimal("100.00"));
       TransactionDTO dto = transactionService.create(1L, req);

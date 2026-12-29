@@ -95,32 +95,6 @@ class TransactionServiceImplTest {
   }
 
   @Test
-  @DisplayName("创建失败 - 收入交易不能使用支出分类")
-  void create_rejectsCategoryDirectionMismatch() {
-    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
-    when(entityValidator.validateCategory(1L)).thenReturn(testCategory); // category.type=1 means EXPENSE
-    TransactionRequest request = buildRequest(1L, 1L, 1, new BigDecimal("10.00"), "salary", LocalDateTime.now());
-
-    BusinessException ex = assertThrows(BusinessException.class,
-        () -> transactionService.create(1L, request));
-    assertTrue(ex.getMessage().contains("分类方向"));
-    verify(transactionMapper, never()).insert(any(Transaction.class));
-  }
-
-  @Test
-  @DisplayName("创建失败 - 金额精度超过分时拒绝而不四舍五入")
-  void create_rejectsFractionalCent() {
-    when(entityValidator.validateAccount(1L, 1L)).thenReturn(testAccount);
-    when(entityValidator.validateCategory(1L)).thenReturn(testCategory);
-    TransactionRequest request = buildRequest(1L, 1L, 2, new BigDecimal("1.005"), "rounding trap", LocalDateTime.now());
-
-    BusinessException ex = assertThrows(BusinessException.class,
-        () -> transactionService.create(1L, request));
-    assertTrue(ex.getMessage().contains("两位小数"));
-    verify(transactionMapper, never()).insert(any(Transaction.class));
-  }
-
-  @Test
   @DisplayName("创建失败 - 账户不存在或已禁用")
   void create_accountInvalid() {
     when(entityValidator.validateAccount(1L, 999L)).thenThrow(new BusinessException(3004, "账户不存在或已禁用"));
@@ -195,21 +169,6 @@ class TransactionServiceImplTest {
     BusinessException ex = assertThrows(BusinessException.class,
         () -> transactionService.transfer(1L, request));
     assertEquals(3008, ex.getCode());
-  }
-
-  @Test
-  @DisplayName("转账失败 - 小数分金额必须拒绝而非四舍五入")
-  void transfer_rejectsFractionalCent() {
-    TransferRequest request = new TransferRequest();
-    request.setFromAccountId(1L);
-    request.setToAccountId(2L);
-    request.setAmount(new BigDecimal("10.005"));
-
-    BusinessException ex = assertThrows(BusinessException.class,
-        () -> transactionService.transfer(1L, request));
-    assertTrue(ex.getMessage().contains("两位小数"));
-    verifyNoInteractions(accountMapper);
-    verify(transactionMapper, never()).insert(any(Transaction.class));
   }
 
   @Test

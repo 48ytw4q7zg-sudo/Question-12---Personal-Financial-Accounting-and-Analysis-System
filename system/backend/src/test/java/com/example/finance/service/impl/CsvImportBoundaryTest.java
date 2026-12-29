@@ -98,8 +98,8 @@ class CsvImportBoundaryTest {
   @Test @DisplayName("CSV: 有效CSV成功导入 → 返回 ImportResultDTO")
   void importCsv_validCsv_success() throws Exception {
     when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
-    Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(2);
-    Category cat3 = new Category(); cat3.setId(3L); cat3.setName("购物"); cat3.setType(2);
+    Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(1);
+    Category cat3 = new Category(); cat3.setId(3L); cat3.setName("购物"); cat3.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(cat1, cat3));
     String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,50.00,午餐\n2026-05-18 18:00:00,3,2,120.00,购物\n";
     MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
@@ -113,10 +113,42 @@ class CsvImportBoundaryTest {
     verify(transactionMapper, times(2)).insert(any(Transaction.class));
   }
 
+  @Test @DisplayName("CSV: 小数分精度不合法时按失败行处理，不自动四舍五入")
+  void importCsv_fractionalCentRejectedPerRow() throws Exception {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
+    Category expense = new Category(); expense.setId(1L); expense.setName("餐饮"); expense.setType(1);
+    when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(expense));
+    String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,10.005,no-rounding\n";
+    MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
+        csv.getBytes(StandardCharsets.UTF_8));
+
+    ImportResultDTO result = transactionService.importCsv(1L, file, 1L);
+    assertEquals(0, result.getSuccessCount());
+    assertEquals(1, result.getFailCount());
+    assertTrue(result.getFailRows().get(0).getReason().contains("两位小数"));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
+  @Test @DisplayName("CSV: 分类方向与交易类型不匹配时拒绝该行")
+  void importCsv_categoryDirectionMismatchRejected() throws Exception {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
+    Category income = new Category(); income.setId(13L); income.setName("工资"); income.setType(2);
+    when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(income));
+    String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,13,2,10.00,mismatch\n";
+    MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
+        csv.getBytes(StandardCharsets.UTF_8));
+
+    ImportResultDTO result = transactionService.importCsv(1L, file, 1L);
+    assertEquals(0, result.getSuccessCount());
+    assertEquals(1, result.getFailCount());
+    assertTrue(result.getFailRows().get(0).getReason().contains("方向"));
+    verify(transactionMapper, never()).insert(any(Transaction.class));
+  }
+
   @Test @DisplayName("CSV: 混有无效行→部分成功")
   void importCsv_mixedRows_partialSuccess() throws Exception {
     when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
-    Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(2);
+    Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(cat1));
     String csv = "time,categoryId,type,amount,note\n2026-05-18 12:00:00,1,2,50.00,ok\ninvalid,row,data\n";
     MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
@@ -131,7 +163,7 @@ class CsvImportBoundaryTest {
   @Test @DisplayName("CSV: 超过1000条记录→超过部分记录为失败行")
   void importCsv_exceedsMaxRecords() {
     when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
-    Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(2);
+    Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(cat1));
     StringBuilder csv = new StringBuilder("time,categoryId,type,amount,note\n");
     for (int i = 0; i < 1001; i++) csv.append("2026-05-18 12:00:00,1,2,10.00,t\n");

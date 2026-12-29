@@ -19,7 +19,7 @@ import lombok.RequiredArgsConstructor;                                   // Obje
  * <p>注册位置：WebMvcConfig.java 中注册，拦截 /api/admin/**，在 LoginInterceptor 之后执行。</p>
  * <p>执行顺序：LoginInterceptor（校验 JWT）→ AdminInterceptor（校验 role=1）→ Controller。</p>
  *
- * <p>安全设计：LoginInterceptor 已将 userId 和 role 存入 request 属性，本拦截器直接读取 role 属性。</p>
+ * <p>安全设计：JWT 认证后由本拦截器按 userId 读取数据库当前角色，支持角色降权即时生效。</p>
  * <p>非管理员访问时抛出 BusinessException(6004)，由 GlobalExceptionHandler 统一处理为 Result.error(6004, "无管理员权限")。</p>
  *
  * <p>调用方：Spring Boot 自动装配 → WebMvcConfig.addInterceptors() 注册。</p>
@@ -34,7 +34,7 @@ public class AdminInterceptor implements HandlerInterceptor {  // 实现 Spring 
    * 请求预处理 — 校验当前用户是否为管理员（role=1）
    *
    * <p>执行时机：LoginInterceptor 之后、Controller 之前。</p>
-   * <p>校验逻辑：从 request 属性读取 LoginInterceptor 存入的 role → 判断是否等于 UserRole.ADMIN(1)。</p>
+   * <p>校验逻辑：从 request 属性读取 userId，再读取数据库当前角色，防止已失效的管理员角色声明继续授权。</p>
    *
    * @param request  HTTP 请求（LoginInterceptor 已注入 userId + role 属性）
    * @param response HTTP 响应（本方法未使用）

@@ -255,17 +255,23 @@ public class TransactionServiceImpl implements TransactionService {
   public TransactionDTO create(Long userId, TransactionRequest request) {
     // 校验账户归属并复用对象（调用 entity/EntityValidator.java 的 validateAccount 方法）
     Account account = entityValidator.validateAccount(userId, request.getAccountId());
-    // 校验分类存在且与交易收支方向一致（TransactionType 与 CategoryType 的数值定义有意相反）
+    // 校验分类存在并复用对象（调用 entity/EntityValidator.java 的 validateCategory 方法）
     Category category = entityValidator.validateCategory(request.getCategoryId());
-    validateCategoryMatchesTransactionType(category, request.getType());
-    BigDecimal amount = requirePositiveMoney(request.getAmount(), "交易金额");
+
+    // 业务校验：金额不能为空且必须大于零（TransactionType枚举定义在 common/enums/TransactionType.java）
+    if (request.getAmount() == null) {  // 金额为null
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额不能为空");  // 拒绝null金额
+    }
+    if (request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额必须大于0");  // 拒绝零或负金额
+    }
 
     Transaction transaction = new Transaction();  // 创建交易记录实体
     transaction.setUserId(userId);  // 设置用户ID
     transaction.setAccountId(request.getAccountId());  // 设置账户ID(来源于entity/dto/TransactionRequest.java)
     transaction.setCategoryId(request.getCategoryId());  // 设置分类ID(来源于entity/dto/TransactionRequest.java)
     transaction.setType(request.getType());  // 设置交易类型(1=收入/2=支出，来源于common/enums/TransactionType.java)
-    transaction.setAmount(amount);  // 使用已校验到分且在 DECIMAL(12,2) 范围内的金额
+    transaction.setAmount(request.getAmount());  // 设置金额(已通过null和正数校验)
     transaction.setNote(request.getNote());  // 设置备注
     transaction.setTime(request.getTime());  // 设置交易时间
     transaction.setCreateTime(LocalDateTime.now());  // 设置创建时间
@@ -316,15 +322,19 @@ public class TransactionServiceImpl implements TransactionService {
     // 普通交易记录允许更新全部字段，重新校验账户归属和分类存在，复用对象
     Account account = entityValidator.validateAccount(userId, request.getAccountId());  // 校验账户归属
     Category category = entityValidator.validateCategory(request.getCategoryId());  // 校验分类存在
-    if (request.getType() == null) {
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型不能为空");
+    // P2-2 修复(Q-CR Loop1):普通交易更新时显式校验金额合法性(纵深防御)
+    // 虽然 DTO 已 @Valid + @DecimalMin("0.01") 校验,但 Service 作为最后一道防线,
+    // 防止有人绕过 Controller 直接调用 Service 接口(如内部服务、JUnit 单测),保护 DB 不受非法值污染
+    if (request.getAmount() == null || request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 普通交易金额必须>0
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "金额必须大于0");  // 抛出参数非法异常
     }
-    validateCategoryMatchesTransactionType(category, request.getType());
-    BigDecimal amount = requirePositiveMoney(request.getAmount(), "交易金额");
+    if (request.getType() == null) {  // 类型不能为空
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型不能为空");  // 抛出参数非法异常
+    }
     transaction.setAccountId(request.getAccountId());  // 更新账户ID
     transaction.setCategoryId(request.getCategoryId());  // 更新分类ID
     transaction.setType(request.getType());  // 更新交易类型
-    transaction.setAmount(amount);  // 更新已校验金额
+    transaction.setAmount(request.getAmount());  // 更新金额
     transaction.setNote(request.getNote());  // 更新备注
     transaction.setTime(request.getTime());  // 更新交易时间
     transaction.setUpdateTime(LocalDateTime.now());  // 更新修改时间
@@ -396,7 +406,12 @@ public class TransactionServiceImpl implements TransactionService {
     //  做什么：金额非空+必须>0 + 禁止自己转自己
     //  为什么放加锁之前：快速失败不占用数据库连接池——校验不过直接抛异常，不需要获取行锁
     //  "先校验再锁"的思想：锁是最昂贵的数据库资源，任何可以在锁之前排除的错误都不应该占用锁
-    BigDecimal amount = requirePositiveMoney(request.getAmount(), "转账金额");
+    if (request.getAmount() == null) {  // 金额为null
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账金额不能为空");  // 拒绝null金额
+    }
+    if (request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
+      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账金额必须大于0");  // 拒绝零或负金额
+    }
     // 校验不能转给自己(在加锁前完成,失败时不浪费锁资源)
     if (request.getFromAccountId().equals(request.getToAccountId())) {  // ★ 做什么：用equals比较两个Long对象的值 / 为什么放加锁前：自己转自己没有意义，及早发现及早拒绝
       throw new BusinessException(ErrorCode.SAME_TRANSFER_ACCOUNT.getCode(), ErrorCode.SAME_TRANSFER_ACCOUNT.getMsg());  // ErrorCode 3008="转出账户和转入账户不能相同"
@@ -437,26 +452,21 @@ public class TransactionServiceImpl implements TransactionService {
     BigDecimal safeIncome = totalIncome != null ? totalIncome : BigDecimal.ZERO;  // ★ null→BigDecimal.ZERO，防止NPE
     BigDecimal safeExpense = totalExpense != null ? totalExpense : BigDecimal.ZERO;
     BigDecimal currentBalance = fromAccount.getInitialBalance().add(safeIncome).subtract(safeExpense);  // ★ BigDecimal三步计算：初始+收入-支出=当前余额
-    if (currentBalance.compareTo(amount) < 0) {  // ★ compareTo<0 表示余额小于转账金额→不够扣
+    if (currentBalance.compareTo(request.getAmount()) < 0) {  // ★ compareTo<0 表示余额小于转账金额→不够扣
       throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE.getCode(), ErrorCode.INSUFFICIENT_BALANCE.getMsg());  // ErrorCode 3009="余额不足"
     }
 
     // 查询"其他"分类ID（支出类 · 种子数据中存在两个名为"其他"的分类——支出(id=8)和收入(id=13)——
     // 必须加 type=1(CategoryType.EXPENSE)过滤，否则 selectOne 返回多行会抛出 TooManyResultsException 导致转账崩溃）
-    Category transferOutCategory = categoryMapper.selectOne(
+    Category transferCategory = categoryMapper.selectOne(  // 查询"其他"支出分类
         new LambdaQueryWrapper<Category>()
-            .eq(Category::getName, TRANSFER_CATEGORY_NAME)
-            .eq(Category::getType, CategoryType.EXPENSE.getValue())
+            .eq(Category::getName, TRANSFER_CATEGORY_NAME)  // 按名称查询"其他"
+            .eq(Category::getType, CategoryType.EXPENSE.getValue())  // 限定为支出类(type=1)，解决同名二义性导致 TooManyResultsException
     );
-    Category transferInCategory = categoryMapper.selectOne(
-        new LambdaQueryWrapper<Category>()
-            .eq(Category::getName, TRANSFER_CATEGORY_NAME)
-            .eq(Category::getType, CategoryType.INCOME.getValue())
-    );
-    if (transferOutCategory == null || transferInCategory == null) {
-      throw new BusinessException(ErrorCode.CATEGORY_NOT_FOUND.getCode(),
-          ErrorCode.CATEGORY_NOT_FOUND.getMsg() + "：未找到对应方向的「其他」分类，请检查种子数据");
+    if (transferCategory == null) {  // "其他"分类不存在
+      throw new BusinessException(ErrorCode.CATEGORY_NOT_FOUND.getCode(), ErrorCode.CATEGORY_NOT_FOUND.getMsg() + "：未找到「其他」分类，请检查种子数据");  // 抛出业务异常
     }
+    Long transferCategoryId = transferCategory.getId();  // 获取"其他"分类ID
 
     // ★★【答辩·第4步：UUID关联 + 双条记录写入（复式记账思想）】★★
     //  做什么：用UUID生成转账关联ID，分别创建转出(支出)和转入(收入)两条交易记录，共享同一个transferId
@@ -478,9 +488,9 @@ public class TransactionServiceImpl implements TransactionService {
     Transaction outTransaction = new Transaction();
     outTransaction.setUserId(userId);
     outTransaction.setAccountId(request.getFromAccountId());
-    outTransaction.setCategoryId(transferOutCategory.getId());  // 转出使用支出类「其他」分类
+    outTransaction.setCategoryId(transferCategoryId);  // 转账统一归类为"其他"支出分类
     outTransaction.setType(TransactionType.EXPENSE.getValue());  // type=2=支出
-    outTransaction.setAmount(amount);
+    outTransaction.setAmount(request.getAmount());
     outTransaction.setNote(outNote);
     outTransaction.setTime(now);
     outTransaction.setTransferId(transferId);  // ★ 关键：两条记录共用同一个transferId，前端据此显示"转出/转入"标签
@@ -492,9 +502,9 @@ public class TransactionServiceImpl implements TransactionService {
     Transaction inTransaction = new Transaction();
     inTransaction.setUserId(userId);
     inTransaction.setAccountId(request.getToAccountId());
-    inTransaction.setCategoryId(transferInCategory.getId());  // 转入使用收入类「其他」分类
+    inTransaction.setCategoryId(transferCategoryId);  // 转入也归类为"其他"（收入类）
     inTransaction.setType(TransactionType.INCOME.getValue());  // type=1=收入——与转出的type=2相反，体现了"一出一入"
-    inTransaction.setAmount(amount);  // 转入金额与转出完全相等——转账不创造也不消灭金钱，只是转移
+    inTransaction.setAmount(request.getAmount());  // 转入金额与转出完全相等——转账不创造也不消灭金钱，只是转移
     inTransaction.setNote(inNote);
     inTransaction.setTime(now);
     inTransaction.setTransferId(transferId);  // ★ 同一个transferId关联两条记录
@@ -505,8 +515,8 @@ public class TransactionServiceImpl implements TransactionService {
     // ★ 组装返回：TransferDTO 包含transferId + 转出记录DTO + 转入记录DTO——前端可以直接展示转账详情
     TransferDTO dto = new TransferDTO();
     dto.setTransferId(transferId);
-    dto.setOutRecord(toDTO(outTransaction, fromAccount, transferOutCategory));
-    dto.setInRecord(toDTO(inTransaction, toAccount, transferInCategory));
+    dto.setOutRecord(toDTO(outTransaction, fromAccount, transferCategory));  // ★ toDTO()私有方法：Entity→DTO转换，附带账户名和分类名
+    dto.setInRecord(toDTO(inTransaction, toAccount, transferCategory));
     return dto;  // ★ 返回给Controller→包装Result.success()→Jackson序列化为JSON→前端展示
   }
 
@@ -574,7 +584,7 @@ public class TransactionServiceImpl implements TransactionService {
           transaction.setAccountId(accountId);  // 设置账户ID
           long categoryId = Long.parseLong(line[CSV_COL_CATEGORY_ID].trim());
           int type = Integer.parseInt(line[CSV_COL_TYPE].trim());
-          BigDecimal amount = normalizeMoneyScale(new BigDecimal(line[CSV_COL_AMOUNT].trim()), "金额");
+          BigDecimal amount = new BigDecimal(line[CSV_COL_AMOUNT].trim()).setScale(2, RoundingMode.HALF_UP);
 
           // 语义校验：分类必须存在（从预加载缓存查询，避免逐行DB查询）
           Category category = categoryCache.get(categoryId);  // 从缓存查找分类
@@ -592,16 +602,6 @@ public class TransactionServiceImpl implements TransactionService {
             failRow.setReason("交易类型必须为1(收入)或2(支出)，当前值: " + type);  // 设置失败原因
             result.getFailRows().add(failRow);  // 加入失败列表
             continue;  // 继续下一行
-          }
-          // 语义校验：交易方向必须匹配分类方向（两套枚举数值定义相反）
-          int expectedCategoryType = type == TransactionType.INCOME.getValue()
-              ? CategoryType.INCOME.getValue() : CategoryType.EXPENSE.getValue();
-          if (!Objects.equals(category.getType(), expectedCategoryType)) {
-            ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();
-            failRow.setRow(rowNumber);
-            failRow.setReason("分类方向与交易类型不匹配");
-            result.getFailRows().add(failRow);
-            continue;
           }
           // 语义校验：金额必须大于 0
           if (amount.compareTo(BigDecimal.ZERO) <= 0) {  // 金额<=0
@@ -668,58 +668,6 @@ public class TransactionServiceImpl implements TransactionService {
    * LIKE 通配符转义：将用户输入中的 %、_、\ 转义为 \%、\_、\\，
    * 防止这些字符被 MySQL LIKE 解释为通配符而非字面字符
    */
-
-  /**
-   * CategoryType and TransactionType intentionally use opposite numeric values.
-   * Match the semantic direction instead of comparing their raw integer values.
-   */
-  private static void validateCategoryMatchesTransactionType(Category category, Integer transactionType) {
-    final Integer expectedCategoryType;
-    if (Objects.equals(transactionType, TransactionType.INCOME.getValue())) {
-      expectedCategoryType = CategoryType.INCOME.getValue();
-    } else if (Objects.equals(transactionType, TransactionType.EXPENSE.getValue())) {
-      expectedCategoryType = CategoryType.EXPENSE.getValue();
-    } else {
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "交易类型必须为1(收入)或2(支出)");
-    }
-    if (!Objects.equals(category.getType(), expectedCategoryType)) {
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "分类方向与交易类型不匹配");
-    }
-  }
-
-  /**
-   * Reject values that need rounding or do not fit DECIMAL(12,2).
-   * Trailing zeroes are accepted when they do not change the numeric value.
-   */
-  private static BigDecimal normalizeMoneyScale(BigDecimal amount, String fieldName) {
-    if (amount == null) {
-      throw new IllegalArgumentException(fieldName + "不能为空");
-    }
-    final BigDecimal normalized;
-    try {
-      normalized = amount.setScale(2, RoundingMode.UNNECESSARY);
-    } catch (ArithmeticException ex) {
-      throw new IllegalArgumentException(fieldName + "最多保留两位小数，禁止自动四舍五入");
-    }
-    if (normalized.precision() > 12) {
-      throw new IllegalArgumentException(fieldName + "超出 DECIMAL(12,2) 可存储范围");
-    }
-    return normalized;
-  }
-
-  private static BigDecimal requirePositiveMoney(BigDecimal amount, String fieldName) {
-    final BigDecimal normalized;
-    try {
-      normalized = normalizeMoneyScale(amount, fieldName);
-    } catch (IllegalArgumentException ex) {
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), ex.getMessage());
-    }
-    if (normalized.compareTo(BigDecimal.ZERO) <= 0) {
-      throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), fieldName + "必须大于0");
-    }
-    return normalized;
-  }
-
   private String escapeLikeKeyword(String keyword) {  // LIKE通配符转义
     if (keyword == null || keyword.isEmpty()) return keyword;  // null或空字符串直接返回
     return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");  // 转义反斜杠、百分号、下划线

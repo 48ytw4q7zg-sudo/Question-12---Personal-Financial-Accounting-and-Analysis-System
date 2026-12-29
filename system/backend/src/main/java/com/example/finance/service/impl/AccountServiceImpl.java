@@ -67,7 +67,7 @@ public class AccountServiceImpl implements AccountService {
 
   /** Validate initial balances without rounding before writing DECIMAL(12,2). */
   private BigDecimal normalizeInitialBalance(BigDecimal amount) {
-    if (amount == null) return BigDecimal.ZERO;
+    if (amount == null || amount.signum() == 0) return BigDecimal.ZERO;
     final BigDecimal normalized;
     try {
       normalized = amount.setScale(2, RoundingMode.UNNECESSARY);

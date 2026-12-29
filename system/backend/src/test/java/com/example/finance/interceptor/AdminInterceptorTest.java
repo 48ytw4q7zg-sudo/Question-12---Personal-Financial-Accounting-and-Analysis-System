@@ -34,7 +34,6 @@ class AdminInterceptorTest {
   void demotedUserIsDeniedEvenWhenJwtStillClaimsAdmin() throws Exception {
     when(request.getMethod()).thenReturn("GET");
     when(request.getAttribute("userId")).thenReturn(7L);
-    when(request.getAttribute("role")).thenReturn(UserRole.ADMIN.getValue());
     User demoted = new User();
     demoted.setId(7L);
     demoted.setRole(UserRole.NORMAL.getValue());
@@ -50,7 +49,6 @@ class AdminInterceptorTest {
   void currentDatabaseAdminIsAllowedEvenWhenJwtRoleIsStale() throws Exception {
     when(request.getMethod()).thenReturn("GET");
     when(request.getAttribute("userId")).thenReturn(8L);
-    when(request.getAttribute("role")).thenReturn(UserRole.NORMAL.getValue());
     User admin = new User();
     admin.setId(8L);
     admin.setRole(UserRole.ADMIN.getValue());
