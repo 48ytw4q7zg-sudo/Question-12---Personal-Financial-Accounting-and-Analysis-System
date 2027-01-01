@@ -167,6 +167,22 @@ class CsvImportBoundaryTest {
     verify(transactionMapper, times(2)).insert(any(Transaction.class));
   }
 
+  @Test @DisplayName("CSV: mapper 未确认写入时不报告成功或完成幂等批次")
+  void importCsv_zeroRowInsertAbortsWithoutCachingSuccess() throws Exception {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
+    Category expense = new Category(); expense.setId(1L); expense.setName("餐饮"); expense.setType(1);
+    when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(expense));
+    String csv = "time,categoryId,type,amount,note\\n"
+        + "2026-05-18 12:00:00,1,2,50.00,mapper-zero\\n";
+    MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
+        csv.getBytes(StandardCharsets.UTF_8));
+    when(transactionMapper.insert(any(Transaction.class))).thenReturn(0);
+
+    assertThrows(BusinessException.class, () -> transactionService.importCsv(1L, file, 1L));
+    verify(transactionMapper, times(1)).insert(any(Transaction.class));
+    verify(transactionMapper, never()).completeCsvImport(anyLong(), anyString());
+  }
+
   @Test @DisplayName("CSV: 小数分精度不合法时按失败行处理，不自动四舍五入")
   void importCsv_fractionalCentRejectedPerRow() throws Exception {
     when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);

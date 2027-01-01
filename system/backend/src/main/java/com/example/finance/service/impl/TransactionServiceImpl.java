@@ -757,8 +757,14 @@ public class TransactionServiceImpl implements TransactionService {
             continue;  // 继续下一行
           }
 
+          int inserted = transactionMapper.insert(transaction);
+          if (inserted != 1) {
+            // Do not report an imported ledger row as successful unless the DB confirms
+            // exactly one insert. A zero-row mapper result aborts the enclosing transaction.
+            throw new org.springframework.dao.DataAccessResourceFailureException(
+                "CSV 第 " + rowNumber + " 行未能写入账本");
+          }
           seenCsvRows.add(rowFingerprint);
-          transactionMapper.insert(transaction);  // 插入交易记录到数据库
           result.setSuccessCount(result.getSuccessCount() + 1);  // 成功计数+1
         } catch (DateTimeParseException e) {  // 日期时间格式解析错误（用户提交的 time 字段格式不合法）
           ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();  // 创建失败行记录
