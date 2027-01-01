@@ -172,8 +172,8 @@ class CsvImportBoundaryTest {
     when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
     Category expense = new Category(); expense.setId(1L); expense.setName("餐饮"); expense.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(expense));
-    String csv = "time,categoryId,type,amount,note\\n"
-        + "2026-05-18 12:00:00,1,2,50.00,mapper-zero\\n";
+    String csv = "time,categoryId,type,amount,note\n"
+        + "2026-05-18 12:00:00,1,2,50.00,mapper-zero\n";
     MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
         csv.getBytes(StandardCharsets.UTF_8));
     when(transactionMapper.insert(any(Transaction.class))).thenReturn(0);
