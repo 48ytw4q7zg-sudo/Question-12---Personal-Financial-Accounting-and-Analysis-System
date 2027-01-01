@@ -106,6 +106,48 @@ def list_base_tables(option_file: Path, database: str) -> list[str]:
     return rows
 
 
+def table_storage_engines(option_file: Path, database: str) -> dict[str, str]:
+    """Read base-table storage engines used by the backup consistency check."""
+    db = validate_identifier(database)
+    rows = query_lines(
+        option_file,
+        "information_schema",
+        "SELECT TABLE_NAME, COALESCE(ENGINE, '') FROM TABLES "
+        f"WHERE TABLE_SCHEMA='{db}' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME",
+    )
+    engines: dict[str, str] = {}
+    for row in rows:
+        parts = row.split("\\t", 1)
+        if len(parts) != 2 or not parts[0]:
+            raise DrillError("could not parse table storage engine inventory")
+        engines[parts[0]] = parts[1]
+    return engines
+
+
+def require_innodb_snapshot_engines(engines: dict[str, str]) -> None:
+    """Fail closed unless every base table supports InnoDB snapshot semantics."""
+    if not engines:
+        raise DrillError("source database contains no base tables")
+    unsupported = {
+        table: engine or "<unknown>"
+        for table, engine in engines.items()
+        if engine.upper() != "INNODB"
+    }
+    if unsupported:
+        raise DrillError(
+            "single-transaction backup requires every base table to use InnoDB; "
+            + json.dumps(unsupported, ensure_ascii=False, sort_keys=True)
+        )
+
+
+def compare_table_engines(source: dict[str, str], restored: dict[str, str]) -> None:
+    if source != restored:
+        raise DrillError(
+            "restored table storage engines differ: "
+            + json.dumps({"source": source, "restored": restored}, ensure_ascii=False, sort_keys=True)
+        )
+
+
 def count_rows(option_file: Path, database: str, table: str) -> int:
     result = query_lines(option_file, database, f"SELECT COUNT(*) FROM {quote_identifier(table)}")
     if len(result) != 1 or not result[0].isdigit():
@@ -259,6 +301,8 @@ def run_drill(args: argparse.Namespace) -> dict:
         option_file = write_client_option_file(
             Path(temp_dir), args.host, int(args.port), args.user, args.password
         )
+        source_engines = table_storage_engines(option_file, database)
+        require_innodb_snapshot_engines(source_engines)
         source_tables = table_row_counts(option_file, database)
         if not source_tables:
             raise DrillError(f"source database contains no base tables: {database}")
@@ -274,6 +318,8 @@ def run_drill(args: argparse.Namespace) -> dict:
         create_restore_database(option_file, restore_db)
         restore_database(option_file, backup, restore_db)
         verify_backup_digest(backup, digest)
+        restored_engines = table_storage_engines(option_file, restore_db)
+        compare_table_engines(source_engines, restored_engines)
         restored_tables = table_row_counts(option_file, restore_db)
         compare_table_counts(source_tables, restored_tables)
         restored_invariants = accounting_invariant_counts(option_file, restore_db)
@@ -291,6 +337,7 @@ def run_drill(args: argparse.Namespace) -> dict:
             "backup_bytes": backup.stat().st_size,
             "verified_at_utc": datetime.now(timezone.utc).isoformat(),
             "tables": source_tables,
+            "table_storage_engines": source_engines,
             "accounting_invariants": source_invariants,
             "restored_accounting_invariants": restored_invariants,
             "restore_database_retained": not args.drop_restore_db_on_success,
