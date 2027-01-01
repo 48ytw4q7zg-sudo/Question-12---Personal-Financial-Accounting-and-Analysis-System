@@ -145,6 +145,28 @@ class CsvImportBoundaryTest {
     verify(transactionMapper, never()).completeCsvImport(anyLong(), anyString());
   }
 
+  @Test @DisplayName("CSV: 同一文件内完全重复账单行只导入一次")
+  void importCsv_duplicateRowsInSameFileAreRejectedAfterFirstOccurrence() throws Exception {
+    when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);
+    Category expense = new Category(); expense.setId(1L); expense.setName("餐饮"); expense.setType(1);
+    when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(expense));
+    String csv = "time,categoryId,type,amount,note\n"
+        + "2026-05-18 12:00:00,1,2,50.00,lunch\n"
+        + "2026-05-18 12:00:00,1,2,50.00,lunch\n"
+        + "2026-05-18 12:00:00,1,2,50.00,different-note\n";
+    MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
+        csv.getBytes(StandardCharsets.UTF_8));
+    when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);
+
+    ImportResultDTO result = transactionService.importCsv(1L, file, 1L);
+
+    assertEquals(2, result.getSuccessCount());
+    assertEquals(1, result.getFailCount());
+    assertEquals(3, result.getFailRows().get(0).getRow());
+    assertTrue(result.getFailRows().get(0).getReason().contains("重复账单行"));
+    verify(transactionMapper, times(2)).insert(any(Transaction.class));
+  }
+
   @Test @DisplayName("CSV: 小数分精度不合法时按失败行处理，不自动四舍五入")
   void importCsv_fractionalCentRejectedPerRow() throws Exception {
     when(entityValidator.validateAccount(1L, 1L)).thenReturn(acct);

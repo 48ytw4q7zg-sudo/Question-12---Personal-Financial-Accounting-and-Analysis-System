@@ -631,6 +631,8 @@ public class TransactionServiceImpl implements TransactionService {
     }
 
     ImportResultDTO result = new ImportResultDTO();  // 创建导入结果DTO
+    // Repeated logical rows in the same CSV are imported once; the first row wins.
+    Set<List<Object>> seenCsvRows = new java.util.HashSet<>();
 
     // 预加载所有分类到 Map，避免循环内逐行 selectById（种子数据仅13条，1次查询覆盖全部）
     Map<Long, Category> categoryCache = categoryMapper.selectList(new LambdaQueryWrapper<Category>()).stream()  // 一次查询所有分类
@@ -716,6 +718,18 @@ public class TransactionServiceImpl implements TransactionService {
           transaction.setCreateTime(LocalDateTime.now());  // 设置创建时间
           transaction.setUpdateTime(LocalDateTime.now());  // 设置更新时间
 
+          // A repeated logical bill row must not create a second ledger entry.
+          // Include every business field (date/category/direction/amount/note) in the key.
+          List<Object> rowFingerprint = List.of(
+              transaction.getTime(), categoryId, type, amount, transaction.getNote());
+          if (seenCsvRows.contains(rowFingerprint)) {
+            ImportResultDTO.FailRow duplicate = new ImportResultDTO.FailRow();
+            duplicate.setRow(rowNumber);
+            duplicate.setReason("CSV 内存在重复账单行（已保留首次出现的记录）");
+            result.getFailRows().add(duplicate);
+            continue;
+          }
+
           // PRD P2-3 业务规则①: 单次导入上限 1000 条（超过上限的行记录为失败；单行解析错误不触发回滚，但 CSV 读取异常会回滚全部已插入记录）
           if (result.getSuccessCount() >= CSV_MAX_RECORDS) {  // 已达上限
             ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();  // 创建失败行记录
@@ -725,6 +739,7 @@ public class TransactionServiceImpl implements TransactionService {
             continue;  // 继续下一行
           }
 
+          seenCsvRows.add(rowFingerprint);
           transactionMapper.insert(transaction);  // 插入交易记录到数据库
           result.setSuccessCount(result.getSuccessCount() + 1);  // 成功计数+1
         } catch (DateTimeParseException e) {  // 日期时间格式解析错误（用户提交的 time 字段格式不合法）
