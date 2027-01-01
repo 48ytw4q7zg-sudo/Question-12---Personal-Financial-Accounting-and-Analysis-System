@@ -117,7 +117,7 @@ def table_storage_engines(option_file: Path, database: str) -> dict[str, str]:
     )
     engines: dict[str, str] = {}
     for row in rows:
-        parts = row.split("\\t", 1)
+        parts = row.split("\t", 1)
         if len(parts) != 2 or not parts[0]:
             raise DrillError("could not parse table storage engine inventory")
         engines[parts[0]] = parts[1]
