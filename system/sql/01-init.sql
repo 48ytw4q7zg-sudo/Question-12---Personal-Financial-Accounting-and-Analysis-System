@@ -101,7 +101,9 @@ CREATE TABLE `transaction` (
   KEY `idx_transaction_user_id`      (`user_id`),
   KEY `idx_transaction_account_id`   (`account_id`),
   KEY `idx_transaction_time`         (`user_id`, `time`),
-  KEY `idx_transaction_transfer_id`  (`transfer_id`)
+  KEY `idx_transaction_transfer_id`  (`transfer_id`),
+  CONSTRAINT `chk_transaction_amount_positive` CHECK (`amount` > 0),
+  CONSTRAINT `chk_transaction_type_valid` CHECK (`type` IN (1, 2))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收支记录表';
 
 CREATE TABLE `transfer_idempotency` (
@@ -142,7 +144,8 @@ CREATE TABLE `budget` (
   `update_time` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_budget_user_category_month` (`user_id`, `category_id`, `month`),
-  KEY `idx_budget_user_month` (`user_id`, `month`)
+  KEY `idx_budget_user_month` (`user_id`, `month`),
+  CONSTRAINT `chk_budget_amount_positive` CHECK (`amount` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='预算表';
 
 -- ============================================================
@@ -165,7 +168,9 @@ CREATE TABLE `recurring_bill` (
   PRIMARY KEY (`id`),
   KEY `idx_recurring_bill_user_id` (`user_id`),
   KEY `idx_recurring_bill_account_id` (`account_id`),
-  KEY `idx_recurring_bill_category_id` (`category_id`)
+  KEY `idx_recurring_bill_category_id` (`category_id`),
+  CONSTRAINT `chk_recurring_bill_amount_positive` CHECK (`amount` > 0),
+  CONSTRAINT `chk_recurring_bill_type_valid` CHECK (`type` IN (1, 2))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='周期性账单表';
 
 -- ============================================================
