@@ -63,5 +63,36 @@ class BackupRestoreDrillTests(unittest.TestCase):
             self.assertIn('password="top-secret"', path.read_text(encoding="utf-8"))
 
 
+    def test_source_row_count_comparison_is_skipped_when_live_writes_change_counts_during_dump(self):
+        before = {"account": 2, "transaction": 5}
+        unchanged = {"account": 2, "transaction": 5}
+        after_live_write = {"account": 2, "transaction": 6}
+        self.assertTrue(drill.source_counts_stable_during_dump(before, unchanged))
+        self.assertFalse(drill.source_counts_stable_during_dump(before, after_live_write))
+
+    def test_pre_migration_audit_checks_budget_and_recurring_bill_invariants_and_exempts_transfers(self):
+        statements = []
+
+        def capture(_option_file, _database, statement):
+            statements.append(statement)
+            return ["0"]
+
+        from unittest.mock import patch
+        with patch.object(drill, "query_lines", side_effect=capture):
+            results = drill.accounting_invariant_counts(Path("unused.cnf"), "finance_db")
+
+        self.assertTrue(all(value == 0 for value in results.values()))
+        sql = "\n".join(statements).lower()
+        self.assertIn("from budget where amount <= 0", sql)
+        self.assertIn("from recurring_bill where amount <= 0 or type not in (1,2)", sql)
+        self.assertIn("where t.transfer_id is null", sql,
+                      "category direction checks must not reject paired transfer rows")
+
+    def test_password_is_not_accepted_as_a_command_line_argument(self):
+        with self.assertRaises(SystemExit) as error:
+            drill.build_parser().parse_args(["--database", "finance_db", "--password", "secret"])
+        self.assertEqual(error.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
