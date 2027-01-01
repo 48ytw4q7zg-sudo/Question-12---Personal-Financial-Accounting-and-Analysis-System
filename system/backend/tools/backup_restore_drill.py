@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import getpass
 import json
 import os
 import re
@@ -188,6 +189,12 @@ def accounting_invariant_counts(option_file: Path, database: str) -> dict[str, i
             "OR MIN(user_id)<>MAX(user_id)"
             ") broken"
         ),
+        "invalid_budget_amount": (
+            "SELECT COUNT(*) FROM budget WHERE amount <= 0"
+        ),
+        "invalid_recurring_bill_amount_or_type": (
+            "SELECT COUNT(*) FROM recurring_bill WHERE amount <= 0 OR type NOT IN (1,2)"
+        ),
         "orphan_accounts": (
             "SELECT COUNT(*) FROM account a "
             "LEFT JOIN user u ON u.id=a.user_id WHERE u.id IS NULL"
@@ -269,6 +276,11 @@ def restore_database(option_file: Path, backup: Path, database: str) -> None:
         run_checked(mysql_args(option_file, database=db), stdin=source)
 
 
+def source_counts_stable_during_dump(before: dict[str, int], after: dict[str, int]) -> bool:
+    """Only compare source counts with a single-transaction dump when external counts stayed stable."""
+    return before.keys() == after.keys() and before == after
+
+
 def compare_table_counts(source: dict[str, int], restored: dict[str, int]) -> None:
     if source.keys() != restored.keys():
         missing = sorted(source.keys() - restored.keys())
@@ -314,6 +326,11 @@ def run_drill(args: argparse.Namespace) -> dict:
             )
 
         dump_database(option_file, database, backup)
+        # mysqldump --single-transaction has its own consistent snapshot. Counts
+        # queried outside that transaction can drift while the dump is running;
+        # detect that case and avoid falsely rejecting a valid restored snapshot.
+        source_tables_after_dump = table_row_counts(option_file, database)
+        source_counts_stable = source_counts_stable_during_dump(source_tables, source_tables_after_dump)
         digest = sha256_file(backup)
         create_restore_database(option_file, restore_db)
         restore_database(option_file, backup, restore_db)
@@ -321,7 +338,12 @@ def run_drill(args: argparse.Namespace) -> dict:
         restored_engines = table_storage_engines(option_file, restore_db)
         compare_table_engines(source_engines, restored_engines)
         restored_tables = table_row_counts(option_file, restore_db)
-        compare_table_counts(source_tables, restored_tables)
+        if source_counts_stable:
+            compare_table_counts(source_tables, restored_tables)
+        elif source_tables.keys() != restored_tables.keys():
+            raise DrillError(
+                "restored table set differs while source changed during the consistent snapshot"
+            )
         restored_invariants = accounting_invariant_counts(option_file, restore_db)
         if any(restored_invariants.values()):
             raise DrillError(
@@ -336,7 +358,11 @@ def run_drill(args: argparse.Namespace) -> dict:
             "backup_sha256": digest,
             "backup_bytes": backup.stat().st_size,
             "verified_at_utc": datetime.now(timezone.utc).isoformat(),
-            "tables": source_tables,
+            # These counts are taken from the restored single-transaction snapshot.
+            "tables": restored_tables,
+            "source_counts_before_dump": source_tables,
+            "source_counts_after_dump": source_tables_after_dump,
+            "source_row_counts_stable_during_dump": source_counts_stable,
             "table_storage_engines": source_engines,
             "accounting_invariants": source_invariants,
             "restored_accounting_invariants": restored_invariants,
@@ -361,7 +387,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default=os.getenv("FINANCE_DB_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("FINANCE_DB_PORT", "3306")))
     parser.add_argument("--user", default=os.getenv("FINANCE_DB_USER"))
-    parser.add_argument("--password", default=os.getenv("FINANCE_DB_PASSWORD"))
     parser.add_argument(
         "--drop-restore-db-on-success", action="store_true",
         help="drop the isolated restore DB only after every verification succeeds",
@@ -372,6 +397,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Never accept credentials in argv: command lines can be retained in shell
+    # history and exposed to process-list readers.
+    args.password = os.getenv("FINANCE_DB_PASSWORD")
+    if args.password is None:
+        args.password = getpass.getpass("MySQL password: ")
     try:
         report = run_drill(args)
     except (DrillError, OSError, ValueError, subprocess.SubprocessError) as exc:
