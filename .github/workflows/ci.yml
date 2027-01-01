@@ -109,7 +109,8 @@ jobs:
         working-directory: system/frontend
         run: |
           pnpm install --frozen-lockfile
-          pnpm audit --audit-level=high\n          pnpm build
+          pnpm audit --audit-level=high
+          pnpm build
 
   repo-hygiene:
     name: Repository governance checks
