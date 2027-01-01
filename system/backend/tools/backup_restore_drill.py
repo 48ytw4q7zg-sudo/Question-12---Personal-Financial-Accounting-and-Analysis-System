@@ -133,7 +133,7 @@ def accounting_invariant_counts(option_file: Path, database: str) -> dict[str, i
         "transaction_category_direction_mismatch": (
             "SELECT COUNT(*) FROM `transaction` t "
             "LEFT JOIN category c ON c.id=t.category_id "
-            "WHERE c.id IS NULL OR (t.type=1 AND c.type<>2) OR (t.type=2 AND c.type<>1)"
+            "WHERE t.transfer_id IS NULL AND (c.id IS NULL OR (t.type=1 AND c.type<>2) OR (t.type=2 AND c.type<>1))"
         ),
         "broken_transfer_pairs": (
             "SELECT COUNT(*) FROM ("
