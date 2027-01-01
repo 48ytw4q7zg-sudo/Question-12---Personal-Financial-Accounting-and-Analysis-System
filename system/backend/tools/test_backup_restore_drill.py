@@ -33,6 +33,18 @@ class BackupRestoreDrillTests(unittest.TestCase):
         with self.assertRaises(drill.DrillError):
             drill.compare_table_counts({"account": 2}, {"account": 2, "user": 1})
 
+    def test_single_transaction_backup_rejects_non_innodb_tables(self):
+        drill.require_innodb_snapshot_engines({"account": "InnoDB", "transaction": "INNODB"})
+        with self.assertRaisesRegex(drill.DrillError, "requires every base table to use InnoDB"):
+            drill.require_innodb_snapshot_engines({"account": "InnoDB", "audit": "MyISAM"})
+        with self.assertRaisesRegex(drill.DrillError, "no base tables"):
+            drill.require_innodb_snapshot_engines({})
+
+    def test_restored_table_engines_must_match_source(self):
+        drill.compare_table_engines({"account": "InnoDB"}, {"account": "InnoDB"})
+        with self.assertRaisesRegex(drill.DrillError, "storage engines differ"):
+            drill.compare_table_engines({"account": "InnoDB"}, {"account": "MyISAM"})
+
     def test_backup_digest_is_rechecked_after_restore_and_detects_mutation(self):
         with tempfile.TemporaryDirectory() as temp:
             backup = Path(temp) / "backup.sql"
