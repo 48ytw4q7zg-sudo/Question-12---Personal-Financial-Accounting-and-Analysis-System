@@ -67,7 +67,14 @@ def write_client_option_file(directory: Path, host: str, port: int, user: str, p
 
 
 def run_checked(args: list[str], *, stdin=None, stdout=None) -> subprocess.CompletedProcess:
-    result = subprocess.run(args, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, text=stdout is None)
+    capture_stdout = stdout is None
+    result = subprocess.run(
+        args,
+        stdin=stdin,
+        stdout=subprocess.PIPE if capture_stdout else stdout,
+        stderr=subprocess.PIPE,
+        text=capture_stdout,
+    )
     if result.returncode != 0:
         detail = result.stderr.strip() if isinstance(result.stderr, str) else "command failed"
         raise DrillError(f"{Path(args[0]).name} failed ({result.returncode}): {detail[-2000:]}")
