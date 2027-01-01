@@ -171,3 +171,15 @@ system/
 6 张表: `user` · `account` · `category` (13 种子) · `transaction` · `budget` · `recurring_bill`
 
 所有金额字段统一 `DECIMAL(12,2)`，零 FLOAT/DOUBLE。软删除使用 status 字段。
+
+## 可验证的 MySQL 备份与恢复演练
+
+脚本位于 `system/backend/tools/backup_restore_drill.py`。设置 `FINANCE_DB_HOST`、`FINANCE_DB_PORT`、`FINANCE_DB_USER`、`FINANCE_DB_PASSWORD` 后运行：
+
+```bash
+python3 system/backend/tools/backup_restore_drill.py --database finance_db --output-dir ./backups
+```
+
+演练会创建权限为 0600 的临时 MySQL 客户端配置，导出并计算 SHA-256，将 SQL 恢复到随机隔离库，比较所有基础表的表集合和行数，并验证正金额/合法收支类型、账户归属、收支分类方向、转账一收一支配对及孤儿账户。成功时默认保留恢复库供抽查；确认完成后可手动删除，或使用 `--drop-restore-db-on-success` 让脚本在全部检查成功后删除。源库只执行读取操作。生产凭据应来自密钥管理器或环境注入。
+
+CI 在 MySQL 8.4 服务容器里执行同一工具；这验证了测试数据库的 dump/restore 路径，不等于已经为生产实例创建备份。
