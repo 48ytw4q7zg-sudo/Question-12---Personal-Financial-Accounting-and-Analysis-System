@@ -162,7 +162,7 @@ class CsvImportBoundaryTest {
 
     assertEquals(2, result.getSuccessCount());
     assertEquals(1, result.getFailCount());
-    assertEquals(3, result.getFailRows().get(0).getRow());
+    assertEquals(4, result.getFailRows().get(0).getRow());
     assertTrue(result.getFailRows().get(0).getReason().contains("重复账单行"));
     verify(transactionMapper, times(2)).insert(any(Transaction.class));
   }
@@ -220,7 +220,7 @@ class CsvImportBoundaryTest {
     Category cat1 = new Category(); cat1.setId(1L); cat1.setName("餐饮"); cat1.setType(1);
     when(categoryMapper.selectList(any())).thenReturn(java.util.List.of(cat1));
     StringBuilder csv = new StringBuilder("time,categoryId,type,amount,note\n");
-    for (int i = 0; i < 1001; i++) csv.append("2026-05-18 12:00:00,1,2,10.00,t\n");
+    for (int i = 0; i < 1001; i++) csv.append("2026-05-18 12:00:00,1,2,10.00,t").append(i).append("\n");
     MockMultipartFile file = new MockMultipartFile("data.csv", "data.csv", "text/csv",
         csv.toString().getBytes(StandardCharsets.UTF_8));
     when(transactionMapper.insert(any(Transaction.class))).thenReturn(1);

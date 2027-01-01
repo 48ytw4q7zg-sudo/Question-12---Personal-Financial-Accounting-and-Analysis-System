@@ -110,6 +110,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.opencsv.CSVReader;
@@ -421,6 +423,22 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账幂等键长度必须为16至64个字符");
     }
     String requestHash = transferRequestHash(request);
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      String lockName = transferIdempotencyLockName(userId, idempotencyKey);
+      Integer lockAcquired = transactionMapper.acquireTransferIdempotencyLock(lockName);
+      if (!Objects.equals(lockAcquired, 1)) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(),
+            "转账请求正在处理中，请稍后重试");
+      }
+      // The Spring transaction proxy commits after this method returns. Keep the
+      // connection-scoped advisory lock until afterCompletion to close that commit gap.
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCompletion(int status) {
+          transactionMapper.releaseTransferIdempotencyLock(lockName);
+        }
+      });
+    }
     String candidateTransferId = UUID.randomUUID().toString();
     int claimInserted = transactionMapper.insertTransferIdempotencyIfAbsent(
         userId, idempotencyKey, requestHash, candidateTransferId);
@@ -782,6 +800,13 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入结果序列化失败，事务已回滚");
     }
     return result;  // 返回导入结果
+  }
+
+  private static String transferIdempotencyLockName(Long userId, String idempotencyKey) {
+    String material = userId + ":" + idempotencyKey;
+    String hash = sha256Hex(material.getBytes(StandardCharsets.UTF_8));
+    // MySQL named locks are limited to 64 characters.
+    return "ft:" + userId + ":" + hash.substring(0, 40);
   }
 
   private static String transferRequestHash(TransferRequest request) {
