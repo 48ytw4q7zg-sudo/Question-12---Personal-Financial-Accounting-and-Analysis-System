@@ -11,6 +11,7 @@
 - **框架**：Spring Boot 3.5.14
 - **持久层**：MyBatis-Plus 3.5.15
 - **数据库**：MySQL 8.4 LTS
+- **MySQL 备份恢复演练**：`system/backend/tools/backup_restore_drill.py`（隔离恢复 + 全表行数比较 + 账务不变量审计）
 - **认证**：JWT（JJWT 0.13.0）
 - **密码加密**：Spring Security Crypto 6.3.4
 - **构建工具**：Maven
