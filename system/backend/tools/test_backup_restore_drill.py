@@ -1,0 +1,44 @@
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE_PATH = Path(__file__).with_name("backup_restore_drill.py")
+SPEC = importlib.util.spec_from_file_location("backup_restore_drill", MODULE_PATH)
+drill = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(drill)
+
+
+class BackupRestoreDrillTests(unittest.TestCase):
+    def test_database_identifiers_are_allowlisted(self):
+        self.assertEqual(drill.validate_identifier("finance_db"), "finance_db")
+        for value in ("finance-db", "x;DROP DATABASE finance_db", "9db", "a" * 65, "db name"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    drill.validate_identifier(value)
+
+    def test_sql_identifier_quoting_escapes_backticks(self):
+        self.assertEqual(drill.quote_identifier("plain"), "`plain`")
+        self.assertEqual(drill.quote_identifier("a`b"), "`a``b`")
+
+    def test_mysql_option_values_escape_quotes_and_backslashes(self):
+        self.assertEqual(drill.escape_option_value('a"b\\c'), '"a\\"b\\\\c"')
+        with self.assertRaises(ValueError):
+            drill.escape_option_value("bad\nvalue")
+
+    def test_compare_table_counts_rejects_schema_or_row_count_drift(self):
+        drill.compare_table_counts({"account": 2, "transaction": 5}, {"account": 2, "transaction": 5})
+        with self.assertRaises(drill.DrillError):
+            drill.compare_table_counts({"account": 2}, {"account": 3})
+        with self.assertRaises(drill.DrillError):
+            drill.compare_table_counts({"account": 2}, {"account": 2, "user": 1})
+
+    def test_client_option_file_is_private_and_never_prints_secret_to_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = drill.write_client_option_file(Path(temp), "127.0.0.1", 3306, "finance", "top-secret")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIn('password="top-secret"', path.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
