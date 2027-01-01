@@ -6,3 +6,8 @@ target/
 *.iml
 *.log
 application-local.yml
+
+# Local secrets and environment overrides
+.env
+.env.*
+!.env.example

@@ -7,7 +7,7 @@
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>3.5.14</version>
+    <version>3.5.15</version>
     <relativePath/>
   </parent>
 
@@ -21,7 +21,7 @@
     <java.version>21</java.version>
   </properties>
 
-  <!-- Dependency management for security CVE fixes -->
+  <!-- Dependency management for security CVE fixes; Spring Boot BOM patch level is kept current. -->
   <dependencyManagement>
     <dependencies>
       <!-- Fix CVE-2025-48734: Upgrade commons-beanutils to 1.11.0+ -->
@@ -116,7 +116,7 @@
     <dependency>
       <groupId>com.google.guava</groupId>
       <artifactId>guava</artifactId>
-      <version>33.4.8-jre</version>
+      <version>33.7.2-jre</version>
     </dependency>
 
     <!-- Swagger/OpenAPI 3 文档自动生成 -->
