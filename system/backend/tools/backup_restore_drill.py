@@ -167,6 +167,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def verify_backup_digest(path: Path, expected_sha256: str) -> str:
+    """Re-hash the exact dump after restore to detect mutation during the drill."""
+    actual_sha256 = sha256_file(path)
+    if actual_sha256 != expected_sha256:
+        raise DrillError("backup SHA-256 changed during restore; refusing to publish a verified manifest")
+    return actual_sha256
+
+
 def dump_database(option_file: Path, database: str, destination: Path) -> None:
     db = validate_identifier(database)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +273,7 @@ def run_drill(args: argparse.Namespace) -> dict:
         digest = sha256_file(backup)
         create_restore_database(option_file, restore_db)
         restore_database(option_file, backup, restore_db)
+        verify_backup_digest(backup, digest)
         restored_tables = table_row_counts(option_file, restore_db)
         compare_table_counts(source_tables, restored_tables)
         restored_invariants = accounting_invariant_counts(option_file, restore_db)
