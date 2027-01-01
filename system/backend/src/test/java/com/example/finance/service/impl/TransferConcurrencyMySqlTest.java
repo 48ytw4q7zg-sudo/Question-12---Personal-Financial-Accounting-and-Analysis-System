@@ -251,7 +251,7 @@ class TransferConcurrencyMySqlTest {
       request.setAmount(new BigDecimal("50.00"));
       request.setNote("force second leg rollback");
       request.setIdempotencyKey("pair-failure-" + UUID.randomUUID());
-      assertThrows(RuntimeException.class, () -> transactionService.transfer(userId, request));
+      org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> transactionService.transfer(userId, request));
       Integer ledgerRows = jdbc.queryForObject("SELECT COUNT(*) FROM " + tick + "transaction" + tick + " WHERE user_id = ? AND transfer_id IS NOT NULL", Integer.class, userId);
       Integer claims = jdbc.queryForObject("SELECT COUNT(*) FROM transfer_idempotency WHERE user_id = ?", Integer.class, userId);
       assertEquals(0, ledgerRows, "the outgoing row must roll back when the incoming row fails");
