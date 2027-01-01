@@ -33,6 +33,17 @@ class BackupRestoreDrillTests(unittest.TestCase):
         with self.assertRaises(drill.DrillError):
             drill.compare_table_counts({"account": 2}, {"account": 2, "user": 1})
 
+    def test_backup_digest_is_rechecked_after_restore_and_detects_mutation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            backup = Path(temp) / "backup.sql"
+            backup.write_bytes(b"CREATE TABLE fixture (id INT);\\n")
+            expected = drill.sha256_file(backup)
+            self.assertEqual(drill.verify_backup_digest(backup, expected), expected)
+
+            backup.write_bytes(b"CREATE TABLE fixture (id BIGINT);\\n")
+            with self.assertRaisesRegex(drill.DrillError, "SHA-256 changed"):
+                drill.verify_backup_digest(backup, expected)
+
     def test_client_option_file_is_private_and_never_prints_secret_to_path(self):
         with tempfile.TemporaryDirectory() as temp:
             path = drill.write_client_option_file(Path(temp), "127.0.0.1", 3306, "finance", "top-secret")
