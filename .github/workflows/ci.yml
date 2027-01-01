@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [master, main]
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend (JDK 21 · MySQL 8.4)
@@ -68,6 +71,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -77,12 +82,13 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v3
         with:
-          version: '10'
+          version: '10.33.4'
 
       - name: Install & Build
         working-directory: system/frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm audit --audit-level=high
           pnpm build
 
   repo-hygiene:
