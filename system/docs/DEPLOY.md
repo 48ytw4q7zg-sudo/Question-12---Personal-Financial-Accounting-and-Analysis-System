@@ -54,7 +54,7 @@ mvn spring-boot:run
 
 ### 配置说明
 
-数据库连接配置在 `src/main/resources/application.yml`：
+开发环境可使用 `application.yml` 的本地默认值。生产环境必须启用 `prod` profile，由 `application-prod.yml` 从环境变量读取 DB_USERNAME / DB_PASSWORD / JWT_SECRET / CORS_ALLOWED_ORIGINS，缺失时启动失败；不要在 Git 跟踪文件中写真实密码。
 
 ```yaml
 spring:
@@ -106,7 +106,34 @@ pnpm build
 
 ---
 
-## 5. 生产部署
+## 5. Docker Compose 生产部署（推荐）
+
+在仓库根目录创建本地环境文件；不要把实际 .env 提交到 Git：
+
+```bash
+cp .env.example .env
+# 用独立随机值替换 DB_ROOT_PASSWORD、DB_PASSWORD 和 JWT_SECRET
+openssl rand -hex 32
+docker compose config --quiet
+docker compose up -d --build
+```
+
+Compose 会在配置阶段拒绝缺少以下变量的部署：`DB_ROOT_PASSWORD`、`DB_USERNAME`、`DB_PASSWORD`、`JWT_SECRET` 和 `CORS_ALLOWED_ORIGINS`。MySQL 容器用 root 密码初始化数据库，并按 `DB_USERNAME` / `DB_PASSWORD` 创建仅用于 `finance_db` 的应用用户；后端容器只拿应用账号，不拿 root 密码。容器启用 `prod` Spring profile，关闭 MyBatis SQL stdout 日志，并且 JWT/CORS 不使用开发默认值。
+
+MySQL 和后端端口默认只绑定宿主机回环地址；对外访问应经过前端 Nginx。请不要把 3306 或 8080 改成全网卡绑定，除非另有防火墙、TLS 和访问控制方案。
+
+**已有 MySQL 数据卷迁移：** MySQL 官方镜像只在空数据目录首次初始化时创建 `MYSQL_USER`。已有 `mysql_data` 卷不会自动创建新应用用户。保留原卷，先用 root 登录后手动执行：
+
+```sql
+CREATE USER IF NOT EXISTS 'finance_app'@'%' IDENTIFIED BY '<DB_PASSWORD 的同一随机值>';
+GRANT ALL PRIVILEGES ON finance_db.* TO 'finance_app'@'%';
+FLUSH PRIVILEGES;
+```
+
+然后在 `.env` 中设置 `DB_USERNAME=finance_app` 与相同的 `DB_PASSWORD`。不要删除 `mysql_data` 卷来“重置”账号，否则会删除现有账务数据。完成迁移后验证登录、查询、记账、转账和备份恢复。
+
+## 6. 手动生产部署
+
 
 ### 5.1 后端打包
 

@@ -32,6 +32,16 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      - name: Docker Compose requires production secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if env -u DB_ROOT_PASSWORD -u DB_USERNAME -u DB_PASSWORD -u JWT_SECRET -u CORS_ALLOWED_ORIGINS docker compose config --quiet; then
+            echo "Compose unexpectedly accepted a deployment without required secrets."
+            exit 1
+          fi
+          DB_ROOT_PASSWORD=ci-root-secret DB_USERNAME=finance_app DB_PASSWORD=ci-app-secret JWT_SECRET=ci-jwt-secret-0123456789abcdef0123456789abcdef CORS_ALLOWED_ORIGINS=http://localhost docker compose config --quiet
+
       - name: Init Database
         run: mysql -h 127.0.0.1 -uroot -proot finance_db < system/sql/01-init.sql
 

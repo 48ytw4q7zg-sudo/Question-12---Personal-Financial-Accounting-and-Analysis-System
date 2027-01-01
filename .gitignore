@@ -24,3 +24,8 @@ Desktop.ini
 # Logs
 logs/
 *.log
+
+# Local deployment secrets
+.env
+.env.*
+!.env.example

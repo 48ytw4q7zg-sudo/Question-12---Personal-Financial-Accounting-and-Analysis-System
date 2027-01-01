@@ -175,7 +175,11 @@ pnpm dev
 
 访问 http://localhost:5173 进入系统。
 
-## 九、默认测试账号
+## 九、生产部署安全默认值
+
+Docker Compose 部署必须在仓库根目录配置 `.env`，其中 `DB_ROOT_PASSWORD`、`DB_USERNAME`、`DB_PASSWORD`、`JWT_SECRET` 和 `CORS_ALLOWED_ORIGINS` 缺一不可。Compose 使用 MySQL 独立应用账号、启用 Spring `prod` profile，且 MySQL/后端端口只绑定 `127.0.0.1`。实际 `.env` 已加入 Git 忽略；只提交 `.env.example`。
+
+## 十、默认测试账号
 | 用户名 | 密码 | 角色 |
 |--------|------|:--:|
 | zhangsan2 | 123456 | 普通用户 |
@@ -183,7 +187,7 @@ pnpm dev
 
 > ⚠️ 生产环境请务必更换为强密码。若 zhangsan 或 admin 无法登录请重新执行 `sql/01-init.sql`。
 
-## 十、验收清单
+## 十一、验收清单
 ### P0 基础功能
 - [x] 用户注册/登录/JWT 认证
 - [x] 账户 CRUD
@@ -203,7 +207,7 @@ pnpm dev
 - [x] CSV 导入
 - [x] 单元测试
 
-## 十一、文档索引
+## 十二、文档索引
 - [需求规格说明书](./docs/PRD.md)
 - [概要设计](./docs/TECH_DESIGN.md)
 - [数据库设计](./docs/DATABASE_DESIGN.md)
@@ -211,6 +215,6 @@ pnpm dev
 - [部署文档](./docs/DEPLOY.md)
 - [答辩高频问答](./docs/DEFENSE-FAQ.md)
 
-## 十二、联系方式
+## 十三、联系方式
 - 项目维护：[js2501](https://gitee.com/js2501)
 - 指导教师：计升2501 · 西安科大高新
