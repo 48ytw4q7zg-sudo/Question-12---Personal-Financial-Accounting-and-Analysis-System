@@ -338,12 +338,13 @@ def run_drill(args: argparse.Namespace) -> dict:
         restored_engines = table_storage_engines(option_file, restore_db)
         compare_table_engines(source_engines, restored_engines)
         restored_tables = table_row_counts(option_file, restore_db)
-        if source_counts_stable:
-            compare_table_counts(source_tables, restored_tables)
-        elif source_tables.keys() != restored_tables.keys():
-            raise DrillError(
-                "restored table set differs while source changed during the consistent snapshot"
-            )
+        # Source counts are sampled by independent SQL sessions and can never be
+        # guaranteed to match mysqldump's transaction snapshot—even equal counts
+        # before/after can hide insert+delete pairs during the dump. Verify the
+        # restored snapshot's table set, engines, digest and ledger invariants;
+        # report its own row counts without comparing unlike snapshots.
+        if source_tables.keys() != restored_tables.keys():
+            raise DrillError("restored table set differs from the source schema")
         restored_invariants = accounting_invariant_counts(option_file, restore_db)
         if any(restored_invariants.values()):
             raise DrillError(
@@ -363,6 +364,7 @@ def run_drill(args: argparse.Namespace) -> dict:
             "source_counts_before_dump": source_tables,
             "source_counts_after_dump": source_tables_after_dump,
             "source_row_counts_stable_during_dump": source_counts_stable,
+            "source_row_counts_compared_to_snapshot": False,
             "table_storage_engines": source_engines,
             "accounting_invariants": source_invariants,
             "restored_accounting_invariants": restored_invariants,
