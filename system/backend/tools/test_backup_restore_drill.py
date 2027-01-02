@@ -67,7 +67,7 @@ class BackupRestoreDrillTests(unittest.TestCase):
         before = {"account": 2, "transaction": 5}
         unchanged = {"account": 2, "transaction": 5}
         after_live_write = {"account": 2, "transaction": 6}
-        self.assertTrue(drill.source_counts_stable_during_dump(before, unchanged))
+        self.assertTrue(drill.source_counts_match_at_dump_endpoints(before, unchanged))
         self.assertFalse(drill.source_counts_stable_during_dump(before, after_live_write))
 
     def test_pre_migration_audit_checks_budget_and_recurring_bill_invariants_and_exempts_transfers(self):
@@ -137,7 +137,7 @@ class BackupRestoreDrillTests(unittest.TestCase):
             compare_counts.assert_not_called()
             self.assertEqual(report["source_counts_before_dump"], before)
             self.assertEqual(report["source_counts_after_dump"], after)
-            self.assertTrue(report["source_row_counts_stable_during_dump"])
+            self.assertTrue(report["source_row_counts_match_at_dump_endpoints"])
             self.assertFalse(report["source_row_counts_compared_to_snapshot"])
             self.assertEqual(report["tables"], restored_snapshot)
             self.assertTrue(report["restore_database_retained"])
