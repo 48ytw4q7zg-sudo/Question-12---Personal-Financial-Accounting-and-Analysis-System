@@ -276,7 +276,7 @@ def restore_database(option_file: Path, backup: Path, database: str) -> None:
         run_checked(mysql_args(option_file, database=db), stdin=source)
 
 
-def source_counts_stable_during_dump(before: dict[str, int], after: dict[str, int]) -> bool:
+def source_counts_match_at_dump_endpoints(before: dict[str, int], after: dict[str, int]) -> bool:
     """Only compare source counts with a single-transaction dump when external counts stayed stable."""
     return before.keys() == after.keys() and before == after
 
@@ -330,7 +330,7 @@ def run_drill(args: argparse.Namespace) -> dict:
         # queried outside that transaction can drift while the dump is running;
         # detect that case and avoid falsely rejecting a valid restored snapshot.
         source_tables_after_dump = table_row_counts(option_file, database)
-        source_counts_stable = source_counts_stable_during_dump(source_tables, source_tables_after_dump)
+        source_counts_match = source_counts_match_at_dump_endpoints(source_tables, source_tables_after_dump)
         digest = sha256_file(backup)
         create_restore_database(option_file, restore_db)
         restore_database(option_file, backup, restore_db)
@@ -363,7 +363,7 @@ def run_drill(args: argparse.Namespace) -> dict:
             "tables": restored_tables,
             "source_counts_before_dump": source_tables,
             "source_counts_after_dump": source_tables_after_dump,
-            "source_row_counts_stable_during_dump": source_counts_stable,
+            "source_row_counts_match_at_dump_endpoints": source_counts_match,
             "source_row_counts_compared_to_snapshot": False,
             "table_storage_engines": source_engines,
             "accounting_invariants": source_invariants,
