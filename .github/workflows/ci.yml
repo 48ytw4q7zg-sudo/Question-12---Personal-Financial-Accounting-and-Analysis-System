@@ -38,6 +38,12 @@ jobs:
       - name: Build & Test
         working-directory: system/backend
         run: mvn -B clean test --no-transfer-progress
+      - name: Verify resolved security dependency floors
+        working-directory: system/backend
+        run: |
+          mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree -DoutputFile=target/dependency-tree.txt --no-transfer-progress
+          python tools/check_maven_dependency_floors.py target/dependency-tree.txt
+          python -m unittest tools.test_maven_dependency_floors -v
 
       - name: Backup and restore database round-trip
         env:
