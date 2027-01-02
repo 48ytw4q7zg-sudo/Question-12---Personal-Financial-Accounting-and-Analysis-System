@@ -3,6 +3,7 @@ package com.example.finance.util;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.JwtParserBuilder;
 import io.jsonwebtoken.security.Keys;
 import lombok.extern.slf4j.Slf4j;
 
@@ -73,6 +74,16 @@ public class JwtUtils {
   }
 
   /**
+   * 构造严格 JWT parser：当前应用只签发 JWS，不使用压缩 JWT/JWE。
+   * 清空 ZIP 算法集合，拒绝压缩令牌，防止攻击者利用高膨胀比密文消耗内存。
+   *
+   * <p>JJWT 0.12.7+ 支持通过 zip().clear() 禁用解压；当需要启用压缩时必须重新进行安全评估。</p>
+   */
+  static JwtParserBuilder parserBuilder() {
+    return Jwts.parser().zip().clear().and();
+  }
+
+  /**
    * 生成 JWT token（含 userId + username + role）
    * @throws IllegalStateException JwtUtils 未初始化时抛出
    */
@@ -98,7 +109,7 @@ public class JwtUtils {
   public static JwtPayload parseTokenPayload(String token) {
     ensureInitialized();
     try {
-      Claims claims = Jwts.parser()
+      Claims claims = parserBuilder()
           .verifyWith(KEY)
           .build()
           .parseSignedClaims(token)
