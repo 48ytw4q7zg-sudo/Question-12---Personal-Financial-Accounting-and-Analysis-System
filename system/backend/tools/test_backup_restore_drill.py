@@ -88,6 +88,63 @@ class BackupRestoreDrillTests(unittest.TestCase):
         self.assertIn("where t.transfer_id is null", sql,
                       "category direction checks must not reject paired transfer rows")
 
+    def test_run_drill_does_not_compare_counts_from_independent_sessions_to_dump_snapshot(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            output_dir = Path(temp) / "backups"
+            args = Namespace(
+                database="finance_db",
+                host="127.0.0.1",
+                port=3306,
+                user="fixture",
+                password="synthetic-secret",
+                output_dir=str(output_dir),
+                drop_restore_db_on_success=False,
+            )
+            before = {"account": 2, "transaction": 5}
+            after = {"account": 2, "transaction": 5}
+            # This is the valid mysqldump snapshot: an insert+delete pair can
+            # leave sampled source counts unchanged while the dump snapshot
+            # contains a different committed set of rows.
+            restored_snapshot = {"account": 2, "transaction": 6}
+            row_count_results = [before, after, restored_snapshot]
+            engines = {"account": "InnoDB", "transaction": "InnoDB"}
+            zero_invariants = {
+                "invalid_transaction_amount_or_type": 0,
+                "transaction_account_owner_mismatch": 0,
+                "transaction_category_direction_mismatch": 0,
+                "broken_transfer_pairs": 0,
+                "invalid_budget_amount": 0,
+                "invalid_recurring_bill_amount_or_type": 0,
+                "orphan_accounts": 0,
+            }
+
+            def create_dump(_option_file, _database, backup_path):
+                backup_path.write_bytes(b"-- consistent snapshot fixture\\n")
+
+            with patch.object(drill, "table_storage_engines", return_value=engines), \\
+                    patch.object(drill, "table_row_counts", side_effect=row_count_results), \\
+                    patch.object(drill, "accounting_invariant_counts",
+                                 side_effect=[zero_invariants, zero_invariants]), \\
+                    patch.object(drill, "dump_database", side_effect=create_dump), \\
+                    patch.object(drill, "create_restore_database"), \\
+                    patch.object(drill, "restore_database"), \\
+                    patch.object(drill, "compare_table_counts") as compare_counts:
+                report = drill.run_drill(args)
+
+            compare_counts.assert_not_called()
+            self.assertEqual(report["source_counts_before_dump"], before)
+            self.assertEqual(report["source_counts_after_dump"], after)
+            self.assertTrue(report["source_row_counts_stable_during_dump"])
+            self.assertFalse(report["source_row_counts_compared_to_snapshot"])
+            self.assertEqual(report["tables"], restored_snapshot)
+            self.assertTrue(report["restore_database_retained"])
+            self.assertEqual(report["backup_sha256"], drill.sha256_file(Path(report["backup_file"])))
+            self.assertTrue(Path(report["backup_file"]).is_file())
+            self.assertTrue(Path(report["backup_file"]).with_suffix(".manifest.json").is_file())
+
     def test_password_is_not_accepted_as_a_command_line_argument(self):
         with self.assertRaises(SystemExit) as error:
             drill.build_parser().parse_args(["--database", "finance_db", "--password", "secret"])
