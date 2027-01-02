@@ -21,7 +21,7 @@ class TrackedLocalStateTests(unittest.TestCase):
             root = Path(directory)
             self.make_repo(root)
             (root / "src").mkdir()
-            (root / "src" / "main.py").write_text("print('ok')\\n", encoding="utf-8")
+            (root / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
             self.assertEqual(find_tracked_local_state(root), [])
 
@@ -37,7 +37,7 @@ class TrackedLocalStateTests(unittest.TestCase):
             for name in paths:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text("generated\\n", encoding="utf-8")
+                target.write_text("generated\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
             self.assertEqual(find_tracked_local_state(root), sorted(paths))
 
@@ -45,11 +45,11 @@ class TrackedLocalStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.make_repo(root)
-            (root / ".gitignore").write_text(".repowise/\\nnode_modules/\\nlogs/\\n", encoding="utf-8")
+            (root / ".gitignore").write_text(".repowise/\nnode_modules/\nlogs/\n", encoding="utf-8")
             for name in (".repowise/config.yaml", "node_modules/a.js", "logs/app.log"):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text("generated\\n", encoding="utf-8")
+                target.write_text("generated\n", encoding="utf-8")
             subprocess.run(["git", "add", ".gitignore"], cwd=root, check=True)
             self.assertEqual(find_tracked_local_state(root), [])
 

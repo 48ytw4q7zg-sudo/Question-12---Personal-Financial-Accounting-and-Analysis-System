@@ -24,7 +24,7 @@ def find_tracked_local_state(repo_root: Path) -> list[str]:
     if result.returncode != 0:
         message = os.fsdecode(result.stderr).strip()
         raise RuntimeError(f"git ls-files failed: {message or result.returncode}")
-    return sorted(os.fsdecode(item) for item in result.stdout.split(b"\\0") if item)
+    return sorted(os.fsdecode(item) for item in result.stdout.split(bytes((0,))) if item)
 
 
 def main() -> int:
