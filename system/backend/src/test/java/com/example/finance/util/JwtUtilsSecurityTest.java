@@ -2,7 +2,7 @@ package com.example.finance.util;
 
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.UnsupportedJwtException;
-import io.jsonwebtoken.security.Keys;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +18,7 @@ class JwtUtilsSecurityTest {
   @BeforeEach
   void setUp() {
     JwtUtils.init(JWT_SECRET, 60_000L);
-    encryptionKey = Keys.secretKeyFor(Jwts.KEY.A256GCM);
+    encryptionKey = new SecretKeySpec(new byte[32], "AES");
   }
 
   @Test
