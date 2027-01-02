@@ -68,7 +68,7 @@ class BackupRestoreDrillTests(unittest.TestCase):
         unchanged = {"account": 2, "transaction": 5}
         after_live_write = {"account": 2, "transaction": 6}
         self.assertTrue(drill.source_counts_match_at_dump_endpoints(before, unchanged))
-        self.assertFalse(drill.source_counts_stable_during_dump(before, after_live_write))
+        self.assertFalse(drill.source_counts_match_at_dump_endpoints(before, after_live_write))
 
     def test_pre_migration_audit_checks_budget_and_recurring_bill_invariants_and_exempts_transfers(self):
         statements = []
