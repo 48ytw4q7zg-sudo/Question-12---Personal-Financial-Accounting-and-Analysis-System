@@ -124,14 +124,19 @@ class BackupRestoreDrillTests(unittest.TestCase):
             def create_dump(_option_file, _database, backup_path):
                 backup_path.write_bytes(b"-- consistent snapshot fixture\\n")
 
-            with patch.object(drill, "table_storage_engines", return_value=engines), \\
-                    patch.object(drill, "table_row_counts", side_effect=row_count_results), \\
-                    patch.object(drill, "accounting_invariant_counts",
-                                 side_effect=[zero_invariants, zero_invariants]), \\
-                    patch.object(drill, "dump_database", side_effect=create_dump), \\
-                    patch.object(drill, "create_restore_database"), \\
-                    patch.object(drill, "restore_database"), \\
-                    patch.object(drill, "compare_table_counts") as compare_counts:
+            from contextlib import ExitStack
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(drill, "table_storage_engines", return_value=engines))
+                stack.enter_context(patch.object(drill, "table_row_counts", side_effect=row_count_results))
+                stack.enter_context(patch.object(
+                    drill, "accounting_invariant_counts",
+                    side_effect=[zero_invariants, zero_invariants],
+                ))
+                stack.enter_context(patch.object(drill, "dump_database", side_effect=create_dump))
+                stack.enter_context(patch.object(drill, "create_restore_database"))
+                stack.enter_context(patch.object(drill, "restore_database"))
+                compare_counts = stack.enter_context(patch.object(drill, "compare_table_counts"))
                 report = drill.run_drill(args)
 
             compare_counts.assert_not_called()
