@@ -91,6 +91,30 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+  root-tooling:
+    name: Root developer CLI dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.4"
+      - name: Regenerate the root CLI lockfile and show any changes
+        run: |
+          pnpm install --lockfile-only --ignore-scripts
+          git --no-pager diff -- pnpm-lock.yaml
+      - name: Install and smoke-test the root CLI
+        run: |
+          pnpm install --ignore-scripts
+          pnpm exec repowise --help
+      - name: Audit root CLI dependencies
+        run: pnpm audit --audit-level=high
+
   repo-hygiene:
     name: Repository governance checks
     runs-on: ubuntu-latest
