@@ -110,6 +110,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.opencsv.CSVReader;
@@ -421,6 +423,22 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.PARAM_INVALID.getCode(), "转账幂等键长度必须为16至64个字符");
     }
     String requestHash = transferRequestHash(request);
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      String lockName = transferIdempotencyLockName(userId, idempotencyKey);
+      Integer lockAcquired = transactionMapper.acquireTransferIdempotencyLock(lockName);
+      if (!Objects.equals(lockAcquired, 1)) {
+        throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(),
+            "转账请求正在处理中，请稍后重试");
+      }
+      // The Spring transaction proxy commits after this method returns. Keep the
+      // connection-scoped advisory lock until afterCompletion to close that commit gap.
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCompletion(int status) {
+          transactionMapper.releaseTransferIdempotencyLock(lockName);
+        }
+      });
+    }
     String candidateTransferId = UUID.randomUUID().toString();
     int claimInserted = transactionMapper.insertTransferIdempotencyIfAbsent(
         userId, idempotencyKey, requestHash, candidateTransferId);
@@ -631,6 +649,8 @@ public class TransactionServiceImpl implements TransactionService {
     }
 
     ImportResultDTO result = new ImportResultDTO();  // 创建导入结果DTO
+    // Repeated logical rows in the same CSV are imported once; the first row wins.
+    Set<List<Object>> seenCsvRows = new java.util.HashSet<>();
 
     // 预加载所有分类到 Map，避免循环内逐行 selectById（种子数据仅13条，1次查询覆盖全部）
     Map<Long, Category> categoryCache = categoryMapper.selectList(new LambdaQueryWrapper<Category>()).stream()  // 一次查询所有分类
@@ -716,6 +736,18 @@ public class TransactionServiceImpl implements TransactionService {
           transaction.setCreateTime(LocalDateTime.now());  // 设置创建时间
           transaction.setUpdateTime(LocalDateTime.now());  // 设置更新时间
 
+          // A repeated logical bill row must not create a second ledger entry.
+          // Include every business field (date/category/direction/amount/note) in the key.
+          List<Object> rowFingerprint = List.of(
+              transaction.getTime(), categoryId, type, amount, transaction.getNote());
+          if (seenCsvRows.contains(rowFingerprint)) {
+            ImportResultDTO.FailRow duplicate = new ImportResultDTO.FailRow();
+            duplicate.setRow(rowNumber);
+            duplicate.setReason("CSV 内存在重复账单行（已保留首次出现的记录）");
+            result.getFailRows().add(duplicate);
+            continue;
+          }
+
           // PRD P2-3 业务规则①: 单次导入上限 1000 条（超过上限的行记录为失败；单行解析错误不触发回滚，但 CSV 读取异常会回滚全部已插入记录）
           if (result.getSuccessCount() >= CSV_MAX_RECORDS) {  // 已达上限
             ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();  // 创建失败行记录
@@ -725,7 +757,14 @@ public class TransactionServiceImpl implements TransactionService {
             continue;  // 继续下一行
           }
 
-          transactionMapper.insert(transaction);  // 插入交易记录到数据库
+          int inserted = transactionMapper.insert(transaction);
+          if (inserted != 1) {
+            // Do not report an imported ledger row as successful unless the DB confirms
+            // exactly one insert. A zero-row mapper result aborts the enclosing transaction.
+            throw new org.springframework.dao.DataAccessResourceFailureException(
+                "CSV 第 " + rowNumber + " 行未能写入账本");
+          }
+          seenCsvRows.add(rowFingerprint);
           result.setSuccessCount(result.getSuccessCount() + 1);  // 成功计数+1
         } catch (DateTimeParseException e) {  // 日期时间格式解析错误（用户提交的 time 字段格式不合法）
           ImportResultDTO.FailRow failRow = new ImportResultDTO.FailRow();  // 创建失败行记录
@@ -767,6 +806,13 @@ public class TransactionServiceImpl implements TransactionService {
       throw new BusinessException(ErrorCode.CSV_READ_ERROR.getCode(), "CSV导入结果序列化失败，事务已回滚");
     }
     return result;  // 返回导入结果
+  }
+
+  private static String transferIdempotencyLockName(Long userId, String idempotencyKey) {
+    String material = userId + ":" + idempotencyKey;
+    String hash = sha256Hex(material.getBytes(StandardCharsets.UTF_8));
+    // MySQL named locks are limited to 64 characters.
+    return "ft:" + userId + ":" + hash.substring(0, 40);
   }
 
   private static String transferRequestHash(TransferRequest request) {

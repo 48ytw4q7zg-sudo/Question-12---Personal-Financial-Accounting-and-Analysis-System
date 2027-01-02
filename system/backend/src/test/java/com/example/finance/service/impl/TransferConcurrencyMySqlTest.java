@@ -179,6 +179,92 @@ class TransferConcurrencyMySqlTest {
     }
   }
 
+
+  @Test
+  void concurrentIdenticalTransferRequestsCommitOnlyOnePairedTransfer() throws Exception {
+    String tick = String.valueOf((char) 96);
+    String username = "idem" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+    jdbc.update("INSERT INTO " + tick + "user" + tick + " (username, password, role) VALUES (?, ?, 0)", username, "integration-test-password");
+    Long userId = jdbc.queryForObject("SELECT id FROM " + tick + "user" + tick + " WHERE username = ?", Long.class, username);
+    ExecutorService workers = Executors.newFixedThreadPool(CONCURRENT_REQUESTS);
+    try {
+      jdbc.update("INSERT INTO account (user_id, name, type, initial_balance, currency, status) VALUES (?, 'idem-source', 1, 250.00, 'CNY', 1)", userId);
+      jdbc.update("INSERT INTO account (user_id, name, type, initial_balance, currency, status) VALUES (?, 'idem-target', 2, 0.00, 'CNY', 1)", userId);
+      Long sourceId = jdbc.queryForObject("SELECT id FROM account WHERE user_id = ? AND name = 'idem-source'", Long.class, userId);
+      Long targetId = jdbc.queryForObject("SELECT id FROM account WHERE user_id = ? AND name = 'idem-target'", Long.class, userId);
+      CountDownLatch ready = new CountDownLatch(CONCURRENT_REQUESTS);
+      CountDownLatch start = new CountDownLatch(1);
+      List<Future<String>> futures = new ArrayList<>();
+      String sharedKey = "same-request-" + UUID.randomUUID();
+      for (int i = 0; i < CONCURRENT_REQUESTS; i++) {
+        futures.add(workers.submit(() -> {
+          ready.countDown();
+          if (!start.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out waiting for the concurrency barrier");
+          TransferRequest request = new TransferRequest();
+          request.setFromAccountId(sourceId);
+          request.setToAccountId(targetId);
+          request.setAmount(new BigDecimal("75.00"));
+          request.setNote("same logical request");
+          request.setIdempotencyKey(sharedKey);
+          return transactionService.transfer(userId, request).getTransferId();
+        }));
+      }
+      if (!ready.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Workers did not reach the concurrency barrier");
+      start.countDown();
+      List<String> transferIds = new ArrayList<>();
+      for (Future<String> future : futures) transferIds.add(future.get(45, TimeUnit.SECONDS));
+      assertEquals(1, new java.util.HashSet<>(transferIds).size(), "all retries of the same key must return the original transfer");
+      Integer ledgerRows = jdbc.queryForObject("SELECT COUNT(*) FROM " + tick + "transaction" + tick + " WHERE user_id = ? AND transfer_id IS NOT NULL", Integer.class, userId);
+      Integer claims = jdbc.queryForObject("SELECT COUNT(*) FROM transfer_idempotency WHERE user_id = ?", Integer.class, userId);
+      Integer brokenPairs = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transfer_id FROM " + tick + "transaction" + tick + " WHERE user_id = ? AND transfer_id IS NOT NULL GROUP BY transfer_id HAVING COUNT(*) <> 2 OR COUNT(DISTINCT type) <> 2) AS invalid_pairs", Integer.class, userId);
+      assertEquals(2, ledgerRows);
+      assertEquals(1, claims);
+      assertEquals(0, brokenPairs);
+    } finally {
+      workers.shutdownNow();
+      workers.awaitTermination(10, TimeUnit.SECONDS);
+      jdbc.update("DELETE FROM transfer_idempotency WHERE user_id = ?", userId);
+      jdbc.update("DELETE FROM " + tick + "transaction" + tick + " WHERE user_id = ?", userId);
+      jdbc.update("DELETE FROM account WHERE user_id = ?", userId);
+      jdbc.update("DELETE FROM " + tick + "user" + tick + " WHERE id = ?", userId);
+    }
+  }
+
+  @Test
+  void failureOfSecondTransferLegRollsBackFirstLegAndIdempotencyClaim() throws Exception {
+    String tick = String.valueOf((char) 96);
+    String username = "pairfail" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    jdbc.update("INSERT INTO " + tick + "user" + tick + " (username, password, role) VALUES (?, ?, 0)", username, "integration-test-password");
+    Long userId = jdbc.queryForObject("SELECT id FROM " + tick + "user" + tick + " WHERE username = ?", Long.class, username);
+    String triggerName = "fail_transfer_in_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    boolean triggerCreated = false;
+    try {
+      jdbc.update("INSERT INTO account (user_id, name, type, initial_balance, currency, status) VALUES (?, 'pairfail-source', 1, 200.00, 'CNY', 1)", userId);
+      jdbc.update("INSERT INTO account (user_id, name, type, initial_balance, currency, status) VALUES (?, 'pairfail-target', 2, 0.00, 'CNY', 1)", userId);
+      Long sourceId = jdbc.queryForObject("SELECT id FROM account WHERE user_id = ? AND name = 'pairfail-source'", Long.class, userId);
+      Long targetId = jdbc.queryForObject("SELECT id FROM account WHERE user_id = ? AND name = 'pairfail-target'", Long.class, userId);
+      jdbc.execute("CREATE TRIGGER " + tick + triggerName + tick + " BEFORE INSERT ON " + tick + "transaction" + tick + " FOR EACH ROW BEGIN IF NEW.user_id = " + userId + " AND NEW.type = 1 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected second transfer leg failure'; END IF; END");
+      triggerCreated = true;
+      TransferRequest request = new TransferRequest();
+      request.setFromAccountId(sourceId);
+      request.setToAccountId(targetId);
+      request.setAmount(new BigDecimal("50.00"));
+      request.setNote("force second leg rollback");
+      request.setIdempotencyKey("pair-failure-" + UUID.randomUUID());
+      org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> transactionService.transfer(userId, request));
+      Integer ledgerRows = jdbc.queryForObject("SELECT COUNT(*) FROM " + tick + "transaction" + tick + " WHERE user_id = ? AND transfer_id IS NOT NULL", Integer.class, userId);
+      Integer claims = jdbc.queryForObject("SELECT COUNT(*) FROM transfer_idempotency WHERE user_id = ?", Integer.class, userId);
+      assertEquals(0, ledgerRows, "the outgoing row must roll back when the incoming row fails");
+      assertEquals(0, claims, "the idempotency claim shares the same database transaction");
+    } finally {
+      if (triggerCreated) jdbc.execute("DROP TRIGGER IF EXISTS " + tick + triggerName + tick);
+      jdbc.update("DELETE FROM transfer_idempotency WHERE user_id = ?", userId);
+      jdbc.update("DELETE FROM " + tick + "transaction" + tick + " WHERE user_id = ?", userId);
+      jdbc.update("DELETE FROM account WHERE user_id = ?", userId);
+      jdbc.update("DELETE FROM " + tick + "user" + tick + " WHERE id = ?", userId);
+    }
+  }
+
   private enum Outcome {
     SUCCESS,
     INSUFFICIENT_BALANCE

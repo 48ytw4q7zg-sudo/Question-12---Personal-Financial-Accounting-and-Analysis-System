@@ -39,27 +39,20 @@ jobs:
         working-directory: system/backend
         run: mvn -B clean test --no-transfer-progress
 
-      - name: Backup and restore database round-trip
+      - name: Test backup/restore drill safety helpers
+        run: python3 system/backend/tools/test_backup_restore_drill.py
+
+      - name: Backup, restore and audit ledger invariants
         env:
-          MYSQL_PWD: root
-        shell: bash
+          FINANCE_DB_HOST: 127.0.0.1
+          FINANCE_DB_PORT: 3306
+          FINANCE_DB_USER: root
+          FINANCE_DB_PASSWORD: root
         run: |
-          set -euo pipefail
-          backup=/tmp/finance-db-backup.sql
-          mysqldump -h 127.0.0.1 -uroot --single-transaction --no-tablespaces finance_db > "$backup"
-          test -s "$backup"
-          sha256sum "$backup" > "$backup.sha256"
-          sha256sum --check "$backup.sha256"
-          mysql -h 127.0.0.1 -uroot -e "CREATE DATABASE finance_restore_check CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-          mysql -h 127.0.0.1 -uroot finance_restore_check < "$backup"
-          for table in user account category transaction budget recurring_bill transfer_idempotency csv_import_batch; do
-            source_count=$(mysql -N -h 127.0.0.1 -uroot finance_db -e "SELECT COUNT(*) FROM \`$table\`")
-            restored_count=$(mysql -N -h 127.0.0.1 -uroot finance_restore_check -e "SELECT COUNT(*) FROM \`$table\`")
-            test "$source_count" = "$restored_count" || { echo "Restore mismatch for $table"; exit 1; }
-          done
-          broken_pairs=$(mysql -N -h 127.0.0.1 -uroot finance_restore_check -e "SELECT COUNT(*) FROM (SELECT transfer_id FROM \`transaction\` WHERE transfer_id IS NOT NULL GROUP BY transfer_id HAVING COUNT(*) <> 2) pairs")
-          test "$broken_pairs" = "0"
-          echo "Backup checksum, restore and transfer-pair checks passed."
+          python3 system/backend/tools/backup_restore_drill.py \
+            --database finance_db \
+            --output-dir /tmp/finance-db-backups \
+            --drop-restore-db-on-success
 
 
   frontend:

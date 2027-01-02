@@ -235,6 +235,12 @@ public interface TransactionMapper extends BaseMapper<Transaction> {
    */
   List<AccountBatchExpenseDTO> selectAccountExpenseBatch(@Param("userId") Long userId, @Param("accountIds") List<Long> accountIds);
 
+  @Select("SELECT GET_LOCK(#{lockName}, 10)")
+  Integer acquireTransferIdempotencyLock(@Param("lockName") String lockName);
+
+  @Select("SELECT RELEASE_LOCK(#{lockName})")
+  Integer releaseTransferIdempotencyLock(@Param("lockName") String lockName);
+
   @Insert("""
       INSERT IGNORE INTO transfer_idempotency
         (user_id, idempotency_key, request_hash, transfer_id, created_at)
