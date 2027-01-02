@@ -97,6 +97,11 @@ jobs:
           test -f SECURITY.md
           test -f CODEOWNERS
           test -f CHANGELOG.md
+      - name: Reject tracked local generated state
+        run: python3 scripts/check_tracked_local_state.py
+      - name: Test local generated-state guard
+        run: python3 -m unittest discover -s scripts/tests -p "test_*.py"
+
       - name: Reject merge-conflict markers in source
         shell: bash
         run: |
