@@ -277,7 +277,7 @@ def restore_database(option_file: Path, backup: Path, database: str) -> None:
 
 
 def source_counts_match_at_dump_endpoints(before: dict[str, int], after: dict[str, int]) -> bool:
-    """Only compare source counts with a single-transaction dump when external counts stayed stable."""
+    """Report whether two independent endpoint samples match; this does not prove no writes occurred."""
     return before.keys() == after.keys() and before == after
 
 
